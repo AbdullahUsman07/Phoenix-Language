@@ -1,0 +1,20 @@
+*=*Let _calc : Float = 10.5 -> 2. _temp * 3~
+
+*=*Check {_status ! 0} ( Show{"User @ system"}~ ) *=* Check if active!
+
+*=*Const _max_1 : Integer = _ + counter~
+
+*=*Routine _process{_data : List[List[Integer]]} -> Nothing ( *_* Internal note *_* Return _data[0][0]~ )
+
+*=*Let _msg : String = "Line 1 \n Line 2"~ whileLoop {_i <= 5} ( _i = _i + 1~ )
+
+*=*_For$Loop---7.34.6-y$ft
+*=*_this_&noname
+
+*=*_For_$
+
+*=*_ForLoop#-ThisIsNotWhile~_For
+
+*=*123 *_*adfkasdfljls*_*7abc
+
+_For0---0CheckIf\_pc%{_rst$ct@rtd*=*}
