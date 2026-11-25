@@ -25,7 +25,7 @@ The grammar is defined in Extended Backus-Naur Form (EBNF) and has been engineer
 (* 1. High-Level Program & Routine Structure                                  *)
 (* ========================================================================== *)
 
-Program             = { RoutineDef } ;
+Program             = { RoutineDef } EOF;
 
 RoutineDef          = "Routine" ID "{" [ ParamList ] "}" "->" ReturnType Block ;
 ParamList           = Param { "," Param } ;
@@ -77,12 +77,16 @@ ForUpdate           = ID AssignTailNoTilde ;
 AssignTailNoTilde   = { "[" Expression "]" } "=" Expression ;
 
 MulticaseStmt       = "Multicase" "{" Expression "}" "(" { WhenClause } [ DefaultClause ] ")" ;
-WhenClause          = "When" Literal Block ;
+WhenClause          = "When" CaseLiteral Block ;
 DefaultClause       = "Default" Block ;
+CaseLiteral         = [ "-" ] ( INT_LITERAL | FLOAT_LITERAL )
+                    | STRING_LITERAL
+                    | "True"
+                    | "False" ;
 
 BuiltinStmt         = ShowStmt | InputStmt ;
 ShowStmt            = "Show" "{" Expression "}" "~" ;
-InputStmt           = "Input" "{" ID "}" "~" ;
+InputStmt           = "Input" "{" ID { "[" Expression "]" } "}" "~" ;
 
 JumpStmt            = ReturnStmt | HaltStmt | SkipStmt ;
 ReturnStmt          = "Return" [ Expression ] "~" ;
@@ -108,7 +112,8 @@ AdditiveExpr        = MultiplicativeExpr { ( "+" | "-" ) MultiplicativeExpr } ;
 
 MultiplicativeExpr  = UnaryExpr { ( "*" | "/" ) UnaryExpr } ;
 
-UnaryExpr           = [ "-" | "!" ] PrimaryExpr ;
+UnaryExpr           = ( "-" | "!" ) UnaryExpr
+                    | PrimaryExpr ;
 
 PrimaryExpr         = PostfixExpr ;
 
@@ -118,8 +123,10 @@ PostfixSuffix       = "[" Expression "]"
 
 Atom                = Literal
                     | ID
+                    | InputExpr
                     | ListLiteral
                     | "(" Expression ")" ;
+InputExpr           = "Input" "{" "}" ;
 
 ListLiteral         = "[" [ Expression { "," Expression } ] "]" ;
 
