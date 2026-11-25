@@ -1,4 +1,3 @@
-
 #include <iostream>
 #include <vector>
 #include <string>
@@ -8,6 +7,9 @@
 class PhoenixParser
 {
 private:
+    struct ParseError
+    {
+    };
     std::vector<Token> tokens;
     size_t current = 0;
     int errorCount = 0;
@@ -66,16 +68,93 @@ private:
         return false;
     }
 
-    Token consume(TokenType type, const std::string &message)
+    // Tokens that reliably begin a statement or top-level routine
+    bool isStatementSyncToken(TokenType type) const
     {
-        if (check(type))
-            return advance();
-        errorAtCurrent(message);
-        return peek();
+        switch (type)
+        {
+        case TokenType::ROUTINE:
+        case TokenType::CONST:
+        case TokenType::LET:
+        case TokenType::ID:
+        case TokenType::CHECK:
+        case TokenType::WHILELOOP:
+        case TokenType::FORLOOP:
+        case TokenType::MULTICASE:
+        case TokenType::SHOW:
+        case TokenType::INPUT:
+        case TokenType::RETURN:
+        case TokenType::HALT:
+        case TokenType::SKIP:
+            return true;
+        default:
+            return false;
+        }
     }
 
-    // Error Reporting & Panic Mode recovery
-    void errorAtCurrent(const std::string &message)
+    // Tokens that can legally appear immediately after a block's closing ')'
+    bool isBlockEndFollower(TokenType type) const
+    {
+        switch (type)
+        {
+        case TokenType::END_OF_FILE:
+        case TokenType::ROUTINE:
+        case TokenType::CHECKIF:
+        case TokenType::OTHERWISE:
+        case TokenType::WHEN:
+        case TokenType::DEFAULT:
+            return true;
+        default:
+            return isStatementSyncToken(type);
+        }
+    }
+
+    // Checks whether tokens starting at `pos` match a routine signature: ID "{" ... "}" "->"
+    // Distinguishes routine headers from routine call statements (which end with '~', not '->').
+    bool hasRoutineSignatureAt(size_t pos) const
+    {
+        if (pos + 3 >= tokens.size())
+            return false;
+        if (tokens[pos].type != TokenType::ID || tokens[pos + 1].type != TokenType::LBRACE)
+            return false;
+
+        int depth = 0;
+        for (size_t i = pos + 1; i < tokens.size(); i++)
+        {
+            if (tokens[i].type == TokenType::LBRACE)
+            {
+                depth++;
+            }
+            else if (tokens[i].type == TokenType::RBRACE)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return (i + 1 < tokens.size() && tokens[i + 1].type == TokenType::ARROW);
+                }
+            }
+            else if (tokens[i].type == TokenType::TILDE || tokens[i].type == TokenType::END_OF_FILE)
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    // True when positioned at the start of a new routine (even if 'Routine' was misspelled/omitted)
+    bool isRoutineBoundary() const
+    {
+        if (check(TokenType::ROUTINE))
+            return true;
+        if (hasRoutineSignatureAt(current))
+            return true;
+        if (current + 1 < tokens.size() && hasRoutineSignatureAt(current + 1))
+            return true;
+        return false;
+    }
+
+    // Logs a syntax error without throwing (used for soft/in-place recovery)
+    void reportError(const std::string &message)
     {
         if (panicMode)
             return;
@@ -95,30 +174,163 @@ private:
         std::cerr << ": " << message << "\n";
     }
 
-    void synchronize() {
+    // Logs a syntax error and unwinds to the nearest recovery handler
+    void errorAtCurrent(const std::string &message)
+    {
+        reportError(message);
+        throw ParseError();
+    }
+
+    Token consume(TokenType type, const std::string &message)
+    {
+        if (check(type))
+            return advance();
+
+        // Soft recovery: if '~' is omitted right before the next statement, clause, or block end,
+        // report the missing '~' without discarding the upcoming valid token.
+        if (type == TokenType::TILDE &&
+            (isBlockEndFollower(peek().type) || check(TokenType::RPAREN) || isRoutineBoundary()))
+        {
+            reportError(message);
+            panicMode = false;
+            return peek();
+        }
+
+        errorAtCurrent(message);
+        return peek();
+    }
+
+    // Statement-level panic-mode recovery with delimiter-depth awareness
+    void synchronize()
+    {
         panicMode = false;
-        advance();
+        int parenDepth = 0;
+        int braceDepth = 0;
+        int bracketDepth = 0;
 
-        while (!isAtEnd()) {
-            if (previous().type == TokenType::TILDE) return;
+        while (!isAtEnd())
+        {
+            TokenType t = peek().type;
 
-            switch (peek().type) {
-                case TokenType::ROUTINE:
-                case TokenType::CONST:
-                case TokenType::LET:
-                case TokenType::CHECK:
-                case TokenType::WHILELOOP:
-                case TokenType::FORLOOP:
-                case TokenType::MULTICASE:
-                case TokenType::SHOW:
-                case TokenType::INPUT:
-                case TokenType::RETURN:
-                case TokenType::HALT:
-                case TokenType::SKIP:
-                    return; // Only sync on statement/routine start keywords
-                default:
-                    break;
+            if (parenDepth == 0 && braceDepth == 0 && bracketDepth == 0)
+            {
+                if (t == TokenType::RPAREN)
+                {
+                    TokenType nextType = (current + 1 < tokens.size())
+                                             ? tokens[current + 1].type
+                                             : TokenType::END_OF_FILE;
+                    if (isBlockEndFollower(nextType) || (current + 1 < tokens.size() && hasRoutineSignatureAt(current + 1)))
+                    {
+                        return;
+                    }
+                }
+
+                if (isBlockEndFollower(t) || isRoutineBoundary())
+                {
+                    return;
+                }
+
+                if (t == TokenType::TILDE)
+                {
+                    advance(); // Consume '~' so the parser lands on the next statement
+                    return;
+                }
             }
+
+            if (t == TokenType::LPAREN)
+                parenDepth++;
+            else if (t == TokenType::RPAREN && parenDepth > 0)
+                parenDepth--;
+            else if (t == TokenType::LBRACE)
+                braceDepth++;
+            else if (t == TokenType::RBRACE && braceDepth > 0)
+                braceDepth--;
+            else if (t == TokenType::LBRACKET)
+                bracketDepth++;
+            else if (t == TokenType::RBRACKET && bracketDepth > 0)
+                bracketDepth--;
+
+            advance();
+        }
+    }
+
+    // Guard-level recovery for control constructs followed by a '(' block
+    void recoverToClosingBrace()
+    {
+        panicMode = false;
+        int braceDepth = 0;
+
+        while (!isAtEnd())
+        {
+            TokenType t = peek().type;
+
+            if (braceDepth == 0)
+            {
+                if (t == TokenType::RBRACE)
+                {
+                    advance(); // Consume closing '}' so caller can proceed to '('
+                    return;
+                }
+                if (t == TokenType::LPAREN || isRoutineBoundary())
+                {
+                    return; // '}' was omitted; stop before the body or next routine
+                }
+            }
+
+            if (t == TokenType::LBRACE)
+                braceDepth++;
+            else if (t == TokenType::RBRACE && braceDepth > 0)
+                braceDepth--;
+
+            advance();
+        }
+    }
+
+    // Statement-level brace recovery for Show{...}~ and Input{...}~
+    void recoverBuiltinStmt()
+    {
+        panicMode = false;
+        int braceDepth = 0;
+
+        while (!isAtEnd())
+        {
+            TokenType t = peek().type;
+
+            if (braceDepth == 0)
+            {
+                if (t == TokenType::RBRACE)
+                {
+                    advance(); // Consume '}' so caller can check for '~'
+                    return;
+                }
+                if (t == TokenType::TILDE)
+                {
+                    advance(); // Consume '~' and finish statement recovery
+                    return;
+                }
+                if (t == TokenType::RPAREN || isBlockEndFollower(t) || isRoutineBoundary())
+                {
+                    return;
+                }
+            }
+
+            if (t == TokenType::LBRACE)
+                braceDepth++;
+            else if (t == TokenType::RBRACE && braceDepth > 0)
+                braceDepth--;
+
+            advance();
+        }
+    }
+
+    // Top-level recovery: aligns with the next routine header
+    void synchronizeTopLevel()
+    {
+        panicMode = false;
+        while (!isAtEnd())
+        {
+            if (isRoutineBoundary())
+                return;
             advance();
         }
     }
@@ -136,21 +348,42 @@ public:
     {
         while (!isAtEnd())
         {
+            size_t startPos = current;
             try
             {
                 if (check(TokenType::ROUTINE))
                 {
-                    parseRoutineDef();
+                    parseRoutineDef(true);
+                }
+                else if (hasRoutineSignatureAt(current))
+                {
+                    // Omitted 'Routine' keyword (e.g., "_helper{} -> Nothing (...)")
+                    reportError("Expected 'Routine' keyword before routine identifier.");
+                    panicMode = false;
+                    parseRoutineDef(false);
+                }
+                else if (current + 1 < tokens.size() && hasRoutineSignatureAt(current + 1))
+                {
+                    // Misspelled 'Routine' keyword (e.g., "Routines _helper{} -> Nothing (...)")
+                    reportError("Expected 'Routine' definition at top level.");
+                    panicMode = false;
+                    advance(); // Discard the misspelled keyword
+                    parseRoutineDef(false);
                 }
                 else
                 {
                     errorAtCurrent("Expected 'Routine' definition at top level.");
-                    synchronize();
                 }
             }
-            catch (...)
+            catch (const ParseError &)
             {
-                synchronize();
+                synchronizeTopLevel();
+            }
+
+            // Guarantee forward progress at top level
+            if (current == startPos && !isAtEnd())
+            {
+                advance();
             }
         }
 
@@ -166,20 +399,35 @@ public:
     }
 
     // RoutineDef = "Routine" ID "{" [ ParamList ] "}" "->" ReturnType Block.
-    void parseRoutineDef()
+    void parseRoutineDef(bool hasRoutineKeyword = true)
     {
-        consume(TokenType::ROUTINE, "Expected keyword 'Routine'.");
-        consume(TokenType::ID, "Expected routine name (Identifier starting with '_').");
-
-        consume(TokenType::LBRACE, "Expected '{' before routine parameter list.");
-        if (!check(TokenType::RBRACE))
+        try
         {
-            parseParamList();
-        }
-        consume(TokenType::RBRACE, "Expected '}' after routine parameter list.");
+            if (hasRoutineKeyword)
+            {
+                consume(TokenType::ROUTINE, "Expected keyword 'Routine'.");
+            }
+            consume(TokenType::ID, "Expected routine name (Identifier starting with '_').");
 
-        consume(TokenType::ARROW, "Expected '->' after routine parameters.");
-        parseType();
+            consume(TokenType::LBRACE, "Expected '{' before routine parameter list.");
+            if (!check(TokenType::RBRACE))
+            {
+                parseParamList();
+            }
+            consume(TokenType::RBRACE, "Expected '}' after routine parameter list.");
+
+            consume(TokenType::ARROW, "Expected '->' after routine parameters.");
+            parseType();
+        }
+        catch (const ParseError &)
+        {
+            panicMode = false;
+            while (!isAtEnd() && !check(TokenType::LPAREN) && !check(TokenType::RPAREN) &&
+                   !isStatementSyncToken(peek().type) && !isRoutineBoundary())
+            {
+                advance();
+            }
+        }
 
         parseBlock();
     }
@@ -205,7 +453,8 @@ public:
     // Type  = PrimitiveType | ListType .
     void parseType()
     {
-        if (check(TokenType::INTEGER) || check(TokenType::FLOAT) || check(TokenType::BOOL) || check(TokenType::STRING_TYPE) || check(TokenType::NOTHING))
+        if (check(TokenType::INTEGER) || check(TokenType::FLOAT) || check(TokenType::BOOL) ||
+            check(TokenType::STRING_TYPE) || check(TokenType::NOTHING))
         {
             advance();
         }
@@ -224,18 +473,39 @@ public:
     // Block = "(" { Statement } ")" .
     void parseBlock()
     {
-        consume(TokenType::LPAREN, "Expected '(' to begin execution block.");
-
-        while (!check(TokenType::RPAREN) && !isAtEnd())
+        if (check(TokenType::LPAREN))
         {
+            advance();
+        }
+        else
+        {
+            reportError("Expected '(' to begin execution block.");
+            panicMode = false;
+        }
+
+        while (!check(TokenType::RPAREN) && !isRoutineBoundary() && !isAtEnd())
+        {
+            if (check(TokenType::CHECKIF) || check(TokenType::OTHERWISE) ||
+                check(TokenType::WHEN) || check(TokenType::DEFAULT))
+            {
+                break;
+            }
             parseStatement();
         }
 
-        consume(TokenType::RPAREN, "Expected ')' to terminate execution block.");
+        if (check(TokenType::RPAREN))
+        {
+            advance();
+        }
+        else
+        {
+            reportError("Expected ')' to terminate execution block.");
+            panicMode = false;
+        }
     }
 
     // ========================================================
-    // (2)- Statement Parsing
+    // (2) Statement Parsing
 
     void parseStatement()
     {
@@ -275,11 +545,10 @@ public:
                 break;
             default:
                 errorAtCurrent("Expected statement start token.");
-                synchronize();
                 break;
             }
         }
-        catch (...)
+        catch (const ParseError &)
         {
             synchronize();
         }
@@ -318,7 +587,6 @@ public:
 
         if (match(TokenType::COLON))
         {
-            // Implicit Variable Declaration (without 'Let')
             parseType();
             if (match(TokenType::ASSIGN))
             {
@@ -327,12 +595,10 @@ public:
         }
         else if (check(TokenType::LBRACKET) || check(TokenType::ASSIGN))
         {
-            // Assignment (with optional array indices)
             parseAssignTailNoTilde();
         }
         else if (match(TokenType::LBRACE))
         {
-            // Routine Call: ID { [ ArgList ] }
             if (!check(TokenType::RBRACE))
             {
                 parseArgList();
@@ -347,94 +613,142 @@ public:
     }
 
     // ArgList = Expression { "," Expression } .
-    void parseArgList(){
+    void parseArgList()
+    {
         parseExpression();
-        while (match(TokenType::COMMA)) {
+        while (match(TokenType::COMMA))
+        {
             parseExpression();
         }
     }
 
     // CheckStmt = "Check" "{" Expression "}" Block { CheckIfClause } [ OtherwiseClause ] ;
-    void parseCheckStmt() {
+    void parseCheckStmt()
+    {
         consume(TokenType::CHECK, "Expected 'Check'.");
         consume(TokenType::LBRACE, "Expected '{' before Check condition.");
-        parseExpression();
-        consume(TokenType::RBRACE, "Expected '}' after Check condition.");
+        try
+        {
+            parseExpression();
+            consume(TokenType::RBRACE, "Expected '}' after Check condition.");
+        }
+        catch (const ParseError &)
+        {
+            recoverToClosingBrace();
+        }
         parseBlock();
 
-        while (match(TokenType::CHECKIF)) {
+        while (match(TokenType::CHECKIF))
+        {
             consume(TokenType::LBRACE, "Expected '{' before CheckIf condition.");
-            parseExpression();
-            consume(TokenType::RBRACE, "Expected '}' after CheckIf condition.");
+            try
+            {
+                parseExpression();
+                consume(TokenType::RBRACE, "Expected '}' after CheckIf condition.");
+            }
+            catch (const ParseError &)
+            {
+                recoverToClosingBrace();
+            }
             parseBlock();
         }
 
-        if (match(TokenType::OTHERWISE)) {
+        if (match(TokenType::OTHERWISE))
+        {
             parseBlock();
         }
     }
 
     // WhileLoopStmt = "WhileLoop" "{" Expression "}" Block.
-    void parseWhileLoop() {
+    void parseWhileLoop()
+    {
         consume(TokenType::WHILELOOP, "Expected 'WhileLoop'.");
         consume(TokenType::LBRACE, "Expected '{' before WhileLoop condition.");
-        parseExpression();
-        consume(TokenType::RBRACE, "Expected '}' after WhileLoop condition.");
+        try
+        {
+            parseExpression();
+            consume(TokenType::RBRACE, "Expected '}' after WhileLoop condition.");
+        }
+        catch (const ParseError &)
+        {
+            recoverToClosingBrace();
+        }
         parseBlock();
     }
 
     // ForLoopStmt = "ForLoop" "{" ForInit "~" Expression "~" ForUpdate "}" Block.
-    void parseForLoop() {
+    void parseForLoop()
+    {
         consume(TokenType::FORLOOP, "Expected 'ForLoop'.");
         consume(TokenType::LBRACE, "Expected '{' before ForLoop guard.");
 
-        parseForInit();
-        consume(TokenType::TILDE, "Expected '~' after ForLoop initialization.");
+        try
+        {
+            parseForInit();
+            consume(TokenType::TILDE, "Expected '~' after ForLoop initialization.");
 
-        parseExpression();
-        consume(TokenType::TILDE, "Expected '~' after ForLoop condition.");
+            parseExpression();
+            consume(TokenType::TILDE, "Expected '~' after ForLoop condition.");
 
-        parseForUpdate();
-        consume(TokenType::RBRACE, "Expected '}' after ForLoop guard.");
+            parseForUpdate();
+            consume(TokenType::RBRACE, "Expected '}' after ForLoop guard.");
+        }
+        catch (const ParseError &)
+        {
+            recoverToClosingBrace();
+        }
 
         parseBlock();
     }
 
     // ForInit  = "Let" ID ":" Type [ "=" Expression ] | ID ( VarDeclTail | AssignTailNoTilde ).
-    void parseForInit() {
-        if (check(TokenType::LET)) {
+    void parseForInit()
+    {
+        if (check(TokenType::LET))
+        {
             consume(TokenType::LET, "Expected 'Let'.");
             consume(TokenType::ID, "Expected identifier.");
             consume(TokenType::COLON, "Expected ':'.");
             parseType();
-            if (match(TokenType::ASSIGN)) {
+            if (match(TokenType::ASSIGN))
+            {
                 parseExpression();
             }
-        } else if (check(TokenType::ID)) {
+        }
+        else if (check(TokenType::ID))
+        {
             consume(TokenType::ID, "Expected identifier.");
-            if (match(TokenType::COLON)) {
+            if (match(TokenType::COLON))
+            {
                 parseType();
-                if (match(TokenType::ASSIGN)) {
+                if (match(TokenType::ASSIGN))
+                {
                     parseExpression();
                 }
-            } else {
+            }
+            else
+            {
                 parseAssignTailNoTilde();
             }
-        } else {
+        }
+        else
+        {
             errorAtCurrent("Expected initialization in ForLoop.");
         }
     }
 
     // ForUpdate  = ID AssignTailNoTilde.
-    void parseForUpdate() {
+    void parseForUpdate()
+    {
         consume(TokenType::ID, "Expected identifier in ForLoop update.");
         parseAssignTailNoTilde();
     }
 
-
     // AssignTailNoTilde   = { "[" Expression "]" } "=" Expression.
-    void parseAssignTailNoTilde() {
-        while (match(TokenType::LBRACKET)) {
+    void parseAssignTailNoTilde()
+    {
+        while (match(TokenType::LBRACKET))
+        {
             parseExpression();
             consume(TokenType::RBRACKET, "Expected ']' after array index.");
         }
@@ -443,51 +757,118 @@ public:
     }
 
     // MulticaseStmt = "Multicase" "{" Expression "}" "(" { WhenClause } [ DefaultClause ] ")".
-    void parseMulticaseStmt() {
+    void parseMulticaseStmt()
+    {
         consume(TokenType::MULTICASE, "Expected 'Multicase'.");
         consume(TokenType::LBRACE, "Expected '{' before Multicase selector.");
-        parseExpression();
-        consume(TokenType::RBRACE, "Expected '}' after Multicase selector.");
+        try
+        {
+            parseExpression();
+            consume(TokenType::RBRACE, "Expected '}' after Multicase selector.");
+        }
+        catch (const ParseError &)
+        {
+            recoverToClosingBrace();
+        }
 
         consume(TokenType::LPAREN, "Expected '(' to open Multicase body.");
 
-        while (match(TokenType::WHEN)) {
-            parseLiteral();
-            parseBlock();
+        while (match(TokenType::WHEN))
+        {
+            try
+            {
+                parseLiteral();
+                parseBlock();
+            }
+            catch (const ParseError &)
+            {
+                panicMode = false;
+                while (!isAtEnd() && !check(TokenType::WHEN) &&
+                       !check(TokenType::DEFAULT) && !check(TokenType::RPAREN) &&
+                       !isRoutineBoundary())
+                {
+                    advance();
+                }
+            }
         }
 
-        if (match(TokenType::DEFAULT)) {
-            parseBlock();
+        if (match(TokenType::DEFAULT))
+        {
+            try
+            {
+                parseBlock();
+            }
+            catch (const ParseError &)
+            {
+                panicMode = false;
+                while (!isAtEnd() && !check(TokenType::RPAREN) && !isRoutineBoundary())
+                {
+                    advance();
+                }
+            }
         }
 
         consume(TokenType::RPAREN, "Expected ')' to close Multicase body.");
     }
 
     // BuiltinStmt = ShowStmt | InputStmt.
-    void parseBuiltinStmt() {
-        if (match(TokenType::SHOW)) {
+    void parseBuiltinStmt()
+    {
+        if (match(TokenType::SHOW))
+        {
             consume(TokenType::LBRACE, "Expected '{' before Show expression.");
-            parseExpression();
-            consume(TokenType::RBRACE, "Expected '}' after Show expression.");
-            consume(TokenType::TILDE, "Expected '~' after Show statement.");
-        } else if (match(TokenType::INPUT)) {
+            try
+            {
+                parseExpression();
+                consume(TokenType::RBRACE, "Expected '}' after Show expression.");
+                consume(TokenType::TILDE, "Expected '~' after Show statement.");
+            }
+            catch (const ParseError &)
+            {
+                recoverBuiltinStmt();
+                if (previous().type != TokenType::TILDE && check(TokenType::TILDE))
+                {
+                    advance();
+                }
+            }
+        }
+        else if (match(TokenType::INPUT))
+        {
             consume(TokenType::LBRACE, "Expected '{' before Input variable.");
-            consume(TokenType::ID, "Expected identifier in Input.");
-            consume(TokenType::RBRACE, "Expected '}' after Input variable.");
-            consume(TokenType::TILDE, "Expected '~' after Input statement.");
+            try
+            {
+                consume(TokenType::ID, "Expected identifier in Input.");
+                consume(TokenType::RBRACE, "Expected '}' after Input variable.");
+                consume(TokenType::TILDE, "Expected '~' after Input statement.");
+            }
+            catch (const ParseError &)
+            {
+                recoverBuiltinStmt();
+                if (previous().type != TokenType::TILDE && check(TokenType::TILDE))
+                {
+                    advance();
+                }
+            }
         }
     }
 
     // JumpStmt = ReturnStmt | HaltStmt | SkipStmt ;
-    void parseJumpStmt() {
-        if (match(TokenType::RETURN)) {
-            if (!check(TokenType::TILDE)) {
+    void parseJumpStmt()
+    {
+        if (match(TokenType::RETURN))
+        {
+            if (!check(TokenType::TILDE))
+            {
                 parseExpression();
             }
             consume(TokenType::TILDE, "Expected '~' after Return statement.");
-        } else if (match(TokenType::HALT)) {
+        }
+        else if (match(TokenType::HALT))
+        {
             consume(TokenType::TILDE, "Expected '~' after Halt statement.");
-        } else if (match(TokenType::SKIP)) {
+        }
+        else if (match(TokenType::SKIP))
+        {
             consume(TokenType::TILDE, "Expected '~' after Skip statement.");
         }
     }
@@ -496,113 +877,142 @@ public:
     // 3. Expression Rules
 
     // Expression = LogicalOrExpr.
-    void parseExpression(){
+    void parseExpression()
+    {
         parseLogicalOr();
     }
 
     // LogicalOrExpr = LogicalAndExpr { "OR" LogicalAndExpr }.
-    void parseLogicalOr() {
+    void parseLogicalOr()
+    {
         parseLogicalAnd();
-        while (match(TokenType::OR)) {
+        while (match(TokenType::OR))
+        {
             parseLogicalAnd();
         }
     }
 
     // LogicalAndExpr = EqualityExpr { "AND" EqualityExpr }.
-    void parseLogicalAnd() {
+    void parseLogicalAnd()
+    {
         parseEquality();
-        while (match(TokenType::AND)) {
+        while (match(TokenType::AND))
+        {
             parseEquality();
         }
     }
 
     // EqualityExpr = RelationalExpr { ( "==" | "!=" ) RelationalExpr }.
-    void parseEquality() {
+    void parseEquality()
+    {
         parseRelational();
-        while (match(TokenType::EQ_EQ) || match(TokenType::NEQ)) {
+        while (match(TokenType::EQ_EQ) || match(TokenType::NEQ))
+        {
             parseRelational();
         }
     }
 
     // RelationalExpr = AdditiveExpr { ( "<" | "<=" | ">" | ">=" ) AdditiveExpr }.
-    void parseRelational() {
+    void parseRelational()
+    {
         parseAdditive();
         while (match(TokenType::LT) || match(TokenType::LTE) ||
-               match(TokenType::GT) || match(TokenType::GTE)) {
+               match(TokenType::GT) || match(TokenType::GTE))
+        {
             parseAdditive();
         }
     }
 
     // AdditiveExpr = MultiplicativeExpr { ( "+" | "-" ) MultiplicativeExpr }.
-    void parseAdditive() {
+    void parseAdditive()
+    {
         parseMultiplicative();
-        while (match(TokenType::PLUS) || match(TokenType::MINUS)) {
+        while (match(TokenType::PLUS) || match(TokenType::MINUS))
+        {
             parseMultiplicative();
         }
     }
 
     // MultiplicativeExpr = UnaryExpr { ( "*" | "/" ) UnaryExpr }.
-    void parseMultiplicative() {
+    void parseMultiplicative()
+    {
         parseUnary();
-        while (match(TokenType::MUL) || match(TokenType::DIV)) {
+        while (match(TokenType::MUL) || match(TokenType::DIV))
+        {
             parseUnary();
         }
     }
 
-    // UnaryExpr = [ "-" | "!" ] PrimaryExpr. 
-    void parseUnary() {
-        if (check(TokenType::MINUS) || check(TokenType::LEX_ERROR)) { // Note: '!' is handled in scanner
+    // UnaryExpr = [ "-" | "!" ] PrimaryExpr.
+    void parseUnary()
+    {
+        if (check(TokenType::MINUS) || check(TokenType::LEX_ERROR))
+        { // Note: '!' is handled in scanner
             advance();
             parseUnary();
-        } else {
+        }
+        else
+        {
             parsePrimary();
         }
     }
 
     // PrimaryExpr = PostfixExpr.
-    void parsePrimary() {
+    void parsePrimary()
+    {
         parsePostfix();
     }
 
     // PostfixExpr = Atom { PostfixSuffix } ;
     // PostfixSuffix = "[" Expression "]" | "{" [ ArgList ] "}" ;
-    void parsePostfix() {
+    void parsePostfix()
+    {
         parseAtom();
 
-        while (true) {
-            if (match(TokenType::LBRACKET)) {
-                // Array Indexing: _matrix[_i][_j]
+        while (true)
+        {
+            if (match(TokenType::LBRACKET))
+            {
                 parseExpression();
                 consume(TokenType::RBRACKET, "Expected ']' after array index.");
-            } else if (match(TokenType::LBRACE)) {
-                // Routine Call Expression: _func{arg1, arg2}
-                if (!check(TokenType::RBRACE)) {
+            }
+            else if (match(TokenType::LBRACE))
+            {
+                if (!check(TokenType::RBRACE))
+                {
                     parseArgList();
                 }
                 consume(TokenType::RBRACE, "Expected '}' after routine call arguments.");
-            } else {
+            }
+            else
+            {
                 break;
             }
         }
     }
 
     // Atom = Literal | ID | ListLiteral | "(" Expression ")" ;
-    void parseAtom() {
+    void parseAtom()
+    {
         if (match(TokenType::INT_LITERAL) || match(TokenType::FLOAT_LITERAL) ||
             match(TokenType::STRING_LITERAL) || match(TokenType::TRUE_KW) ||
-            match(TokenType::FALSE_KW)) {
+            match(TokenType::FALSE_KW))
+        {
             return;
         }
 
-        if (match(TokenType::ID)) {
+        if (match(TokenType::ID))
+        {
             return;
         }
 
-        if (match(TokenType::LBRACKET)) {
-            // ListLiteral = "[" [ Expression { "," Expression } ] "]" ;
-            if (!check(TokenType::RBRACKET)) {
+        if (match(TokenType::LBRACKET))
+        {
+            if (!check(TokenType::RBRACKET))
+            {
                 parseExpression();
-                while (match(TokenType::COMMA)) {
+                while (match(TokenType::COMMA))
+                {
                     parseExpression();
                 }
             }
@@ -610,7 +1020,8 @@ public:
             return;
         }
 
-        if (match(TokenType::LPAREN)) {
+        if (match(TokenType::LPAREN))
+        {
             parseExpression();
             consume(TokenType::RPAREN, "Expected ')' after parenthesized expression.");
             return;
@@ -619,8 +1030,8 @@ public:
         errorAtCurrent("Expected expression (literal, identifier, list '[...]', or parenthesized '('...').");
     }
 
-    void parseLiteral() {
+    void parseLiteral()
+    {
         parseAtom();
     }
-
 };

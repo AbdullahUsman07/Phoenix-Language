@@ -6,8 +6,7 @@
 #include <string>
 #include "parser.h"
 
-// Include your scanner implementation or header
-// #include "scanner.cpp" 
+
 
 int main(int argc, char* argv[]) {
     if (argc != 2) {
@@ -41,11 +40,10 @@ int main(int argc, char* argv[]) {
     }
 
     if (hasLexicalErrors) {
-        std::cerr << "\nAborting Parsing due to Lexical Errors.\n";
-        return 1;
+        std::cout << "Lexical Analysis completed with errors. Continuing to Syntax Analysis...\n\n";
+    } else {
+        std::cout << "Lexical Analysis Successful. Generated " << tokens.size() << " tokens.\n\n";
     }
-
-    std::cout << "Lexical Analysis Successful. Generated " << tokens.size() << " tokens.\n\n";
 
     std::cout << "========================================\n";
     std::cout << " Phase 2: Syntax Analysis (Parser)\n";
