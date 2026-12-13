@@ -407,7 +407,22 @@ public:
             {
                 consume(TokenType::ROUTINE, "Expected keyword 'Routine'.");
             }
-            consume(TokenType::ID, "Expected routine name (Identifier starting with '_').");
+
+            // soft recovery for invalid/ missing routine names
+            if(check(TokenType::ID))
+            {
+                advance();
+            }
+            else
+            {
+                reportError("Expected routine name (Identifier starting with '_').");
+                panicMode = false;
+                if (!isAtEnd() && !check(TokenType::LBRACE) && !check(TokenType::ARROW) &&
+                    !check(TokenType::LPAREN) && !isRoutineBoundary())
+                {
+                    advance(); // Discard invalid routine name token (e.g., 'main')
+                }
+            }
 
             consume(TokenType::LBRACE, "Expected '{' before routine parameter list.");
             if (!check(TokenType::RBRACE))
@@ -422,8 +437,7 @@ public:
         catch (const ParseError &)
         {
             panicMode = false;
-            while (!isAtEnd() && !check(TokenType::LPAREN) && !check(TokenType::RPAREN) &&
-                   !isStatementSyncToken(peek().type) && !isRoutineBoundary())
+            while (!isAtEnd() && !check(TokenType::LPAREN) && !check(TokenType::RPAREN) && !isRoutineBoundary())
             {
                 advance();
             }
