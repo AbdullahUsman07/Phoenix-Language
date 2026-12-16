@@ -1,8 +1,15 @@
+// parser.h
+#pragma once
+
 #include <iostream>
 #include <vector>
 #include <string>
 #include <initializer_list>
+#include <memory>
+#include <utility>
+#include <stdexcept>
 #include "../scanner/scanner.cpp"
+#include "ast.h"
 
 class PhoenixParser
 {
@@ -110,7 +117,6 @@ private:
     }
 
     // Checks whether tokens starting at `pos` match a routine signature: ID "{" ... "}" "->"
-    // Distinguishes routine headers from routine call statements (which end with '~', not '->').
     bool hasRoutineSignatureAt(size_t pos) const
     {
         if (pos + 3 >= tokens.size())
@@ -186,8 +192,7 @@ private:
         if (check(type))
             return advance();
 
-        // Soft recovery: if '~' is omitted right before the next statement, clause, or block end,
-        // report the missing '~' without discarding the upcoming valid token.
+        // Soft recovery: if '~' is omitted right before the next statement, clause, or block end
         if (type == TokenType::TILDE &&
             (isBlockEndFollower(peek().type) || check(TokenType::RPAREN) || isRoutineBoundary()))
         {
@@ -232,7 +237,7 @@ private:
 
                 if (t == TokenType::TILDE)
                 {
-                    advance(); // Consume '~' so the parser lands on the next statement
+                    advance();
                     return;
                 }
             }
@@ -268,12 +273,12 @@ private:
             {
                 if (t == TokenType::RBRACE)
                 {
-                    advance(); // Consume closing '}' so caller can proceed to '('
+                    advance();
                     return;
                 }
                 if (t == TokenType::LPAREN || isRoutineBoundary())
                 {
-                    return; // '}' was omitted; stop before the body or next routine
+                    return;
                 }
             }
 
@@ -300,12 +305,12 @@ private:
             {
                 if (t == TokenType::RBRACE)
                 {
-                    advance(); // Consume '}' so caller can check for '~'
+                    advance();
                     return;
                 }
                 if (t == TokenType::TILDE)
                 {
-                    advance(); // Consume '~' and finish statement recovery
+                    advance();
                     return;
                 }
                 if (t == TokenType::RPAREN || isBlockEndFollower(t) || isRoutineBoundary())
@@ -335,6 +340,16 @@ private:
         }
     }
 
+    // Helper to strip surrounding double quotes from STRING_LITERAL lexemes
+    static std::string unquoteString(const std::string &lexeme)
+    {
+        if (lexeme.size() >= 2 && lexeme.front() == '"' && lexeme.back() == '"')
+        {
+            return lexeme.substr(1, lexeme.size() - 2);
+        }
+        return lexeme;
+    }
+
 public:
     PhoenixParser(const std::vector<Token> &tokenList) : tokens(tokenList) {}
 
@@ -343,9 +358,11 @@ public:
     // ==================================================================
     // (1) Program and Routine Parsing
 
-    // Program = { RoutineDef };
-    void parseProgram()
+    // Program = { RoutineDef } EOF;
+    std::unique_ptr<ProgramNode> parseProgram()
     {
+        std::vector<std::unique_ptr<RoutineDeclNode>> routines;
+
         while (!isAtEnd())
         {
             size_t startPos = current;
@@ -353,22 +370,26 @@ public:
             {
                 if (check(TokenType::ROUTINE))
                 {
-                    parseRoutineDef(true);
+                    auto routine = parseRoutineDef(true);
+                    if (routine)
+                        routines.push_back(std::move(routine));
                 }
                 else if (hasRoutineSignatureAt(current))
                 {
-                    // Omitted 'Routine' keyword (e.g., "_helper{} -> Nothing (...)")
                     reportError("Expected 'Routine' keyword before routine identifier.");
                     panicMode = false;
-                    parseRoutineDef(false);
+                    auto routine = parseRoutineDef(false);
+                    if (routine)
+                        routines.push_back(std::move(routine));
                 }
                 else if (current + 1 < tokens.size() && hasRoutineSignatureAt(current + 1))
                 {
-                    // Misspelled 'Routine' keyword (e.g., "Routines _helper{} -> Nothing (...)")
                     reportError("Expected 'Routine' definition at top level.");
                     panicMode = false;
                     advance(); // Discard the misspelled keyword
-                    parseRoutineDef(false);
+                    auto routine = parseRoutineDef(false);
+                    if (routine)
+                        routines.push_back(std::move(routine));
                 }
                 else
                 {
@@ -396,22 +417,33 @@ public:
         {
             std::cout << "Status: Failed! " << errorCount << " Syntax Error(s) Detected.\n";
         }
+
+        return std::make_unique<ProgramNode>(std::move(routines));
     }
 
     // RoutineDef = "Routine" ID "{" [ ParamList ] "}" "->" ReturnType Block.
-    void parseRoutineDef(bool hasRoutineKeyword = true)
+    std::unique_ptr<RoutineDeclNode> parseRoutineDef(bool hasRoutineKeyword = true)
     {
+        Token startTok = peek();
+        std::string routineName = "<invalid_routine>";
+        std::vector<ParamNode> params;
+        PhoenixType returnType = PhoenixType::makePrimitive(TypeKind::ERROR);
+
         try
         {
             if (hasRoutineKeyword)
             {
-                consume(TokenType::ROUTINE, "Expected keyword 'Routine'.");
+                startTok = consume(TokenType::ROUTINE, "Expected keyword 'Routine'.");
             }
 
-            // soft recovery for invalid/ missing routine names
             if (check(TokenType::ID))
             {
-                advance();
+                Token idTok = advance();
+                routineName = idTok.lexeme;
+                if (!hasRoutineKeyword)
+                {
+                    startTok = idTok;
+                }
             }
             else
             {
@@ -420,19 +452,19 @@ public:
                 if (!isAtEnd() && !check(TokenType::LBRACE) && !check(TokenType::ARROW) &&
                     !check(TokenType::LPAREN) && !isRoutineBoundary())
                 {
-                    advance(); // Discard invalid routine name token (e.g., 'main')
+                    advance();
                 }
             }
 
             consume(TokenType::LBRACE, "Expected '{' before routine parameter list.");
             if (!check(TokenType::RBRACE))
             {
-                parseParamList();
+                params = parseParamList();
             }
             consume(TokenType::RBRACE, "Expected '}' after routine parameter list.");
 
             consume(TokenType::ARROW, "Expected '->' after routine parameters.");
-            parseType();
+            returnType = parseType();
         }
         catch (const ParseError &)
         {
@@ -443,53 +475,70 @@ public:
             }
         }
 
-        parseBlock();
+        auto body = parseBlock();
+        return std::make_unique<RoutineDeclNode>(
+            std::move(routineName),
+            std::move(params),
+            std::move(returnType),
+            std::move(body),
+            startTok.line,
+            startTok.col);
     }
 
     // ParamList = Param { "," Param } .
-    void parseParamList()
+    std::vector<ParamNode> parseParamList()
     {
-        parseParam();
+        std::vector<ParamNode> params;
+        params.push_back(parseParam());
         while (match(TokenType::COMMA))
         {
-            parseParam();
+            params.push_back(parseParam());
         }
+        return params;
     }
 
-    // Param  = ID ":" Type ;
-    void parseParam()
+    // Param = ID ":" Type ;
+    ParamNode parseParam()
     {
-        consume(TokenType::ID, "Expected parameter identifier starting with '_'.");
+        Token idTok = consume(TokenType::ID, "Expected parameter identifier starting with '_'.");
         consume(TokenType::COLON, "Expected ':' after parameter name.");
-        parseType();
+        PhoenixType type = parseType();
+        return ParamNode{idTok.lexeme, std::move(type), idTok.line, idTok.col};
     }
 
-    // Type  = PrimitiveType | ListType .
-    void parseType()
+    // Type = PrimitiveType | ListType .
+    PhoenixType parseType()
     {
-        if (check(TokenType::INTEGER) || check(TokenType::FLOAT) || check(TokenType::BOOL) ||
-            check(TokenType::STRING_TYPE) || check(TokenType::NOTHING))
-        {
-            advance();
-        }
-        else if (match(TokenType::LIST))
+        if (match(TokenType::INTEGER))
+            return PhoenixType::makePrimitive(TypeKind::INTEGER);
+        if (match(TokenType::FLOAT))
+            return PhoenixType::makePrimitive(TypeKind::FLOAT);
+        if (match(TokenType::BOOL))
+            return PhoenixType::makePrimitive(TypeKind::BOOL);
+        if (match(TokenType::STRING_TYPE))
+            return PhoenixType::makePrimitive(TypeKind::STRING);
+        if (match(TokenType::NOTHING))
+            return PhoenixType::makePrimitive(TypeKind::NOTHING);
+
+        if (match(TokenType::LIST))
         {
             consume(TokenType::LBRACKET, "Expected '[' after 'List'.");
-            parseType();
+            PhoenixType inner = parseType();
             consume(TokenType::RBRACKET, "Expected ']' after list inner type.");
+            return PhoenixType::makeList(inner);
         }
-        else
-        {
-            errorAtCurrent("Expected valid type ('Integer', 'Float', 'Bool', 'String', 'Nothing', or 'List[...]').");
-        }
+
+        errorAtCurrent("Expected valid type ('Integer', 'Float', 'Bool', 'String', 'Nothing', or 'List[...]').");
+        return PhoenixType::makePrimitive(TypeKind::ERROR);
     }
 
     // Block = "(" { Statement } ")" .
-    void parseBlock()
+    std::unique_ptr<BlockStmt> parseBlock()
     {
+        Token openTok = peek();
         if (check(TokenType::LPAREN))
         {
-            advance();
+            openTok = advance();
         }
         else
         {
@@ -497,6 +546,7 @@ public:
             panicMode = false;
         }
 
+        std::vector<std::unique_ptr<StmtNode>> stmts;
         while (!check(TokenType::RPAREN) && !isRoutineBoundary() && !isAtEnd())
         {
             if (check(TokenType::CHECKIF) || check(TokenType::OTHERWISE) ||
@@ -504,7 +554,11 @@ public:
             {
                 break;
             }
-            parseStatement();
+            auto stmt = parseStatement();
+            if (stmt)
+            {
+                stmts.push_back(std::move(stmt));
+            }
         }
 
         if (check(TokenType::RPAREN))
@@ -516,195 +570,233 @@ public:
             reportError("Expected ')' to terminate execution block.");
             panicMode = false;
         }
+
+        return std::make_unique<BlockStmt>(std::move(stmts), openTok.line, openTok.col);
     }
 
     // ========================================================
     // (2) Statement Parsing
 
-    void parseStatement()
+    std::unique_ptr<StmtNode> parseStatement()
     {
         try
         {
             switch (peek().type)
             {
             case TokenType::CONST:
-                parseConstDecl();
-                break;
+                return parseConstDecl();
             case TokenType::LET:
-                parseLetDecl();
-                break;
+                return parseLetDecl();
             case TokenType::ID:
-                parseVarOrAssignOrCall();
-                break;
+                return parseVarOrAssignOrCall();
             case TokenType::CHECK:
-                parseCheckStmt();
-                break;
+                return parseCheckStmt();
             case TokenType::WHILELOOP:
-                parseWhileLoop();
-                break;
+                return parseWhileLoop();
             case TokenType::FORLOOP:
-                parseForLoop();
-                break;
+                return parseForLoop();
             case TokenType::MULTICASE:
-                parseMulticaseStmt();
-                break;
+                return parseMulticaseStmt();
             case TokenType::SHOW:
             case TokenType::INPUT:
-                parseBuiltinStmt();
-                break;
+                return parseBuiltinStmt();
             case TokenType::RETURN:
             case TokenType::HALT:
             case TokenType::SKIP:
-                parseJumpStmt();
-                break;
+                return parseJumpStmt();
             default:
                 errorAtCurrent("Expected statement start token.");
-                break;
+                return nullptr;
             }
         }
         catch (const ParseError &)
         {
             synchronize();
+            return nullptr;
         }
     }
 
     // ConstDeclStmt = "Const" ID ":" Type "=" Expression "~".
-    void parseConstDecl()
+    std::unique_ptr<VarDeclStmt> parseConstDecl()
     {
-        consume(TokenType::CONST, "Expected 'Const'.");
-        consume(TokenType::ID, "Expected identifier in Const declaration.");
+        Token kwTok = consume(TokenType::CONST, "Expected 'Const'.");
+        Token idTok = consume(TokenType::ID, "Expected identifier in Const declaration.");
         consume(TokenType::COLON, "Expected ':' after Const identifier.");
-        parseType();
+        PhoenixType type = parseType();
         consume(TokenType::ASSIGN, "Expected '=' in Const declaration.");
-        parseExpression();
+        auto init = parseExpression();
         consume(TokenType::TILDE, "Expected '~' to terminate Const declaration.");
+
+        return std::make_unique<VarDeclStmt>(
+            idTok.lexeme, std::move(type), std::move(init), true, kwTok.line, kwTok.col);
     }
 
     // LetDeclStmt = "Let" ID ":" Type [ "=" Expression ] "~" .
-    void parseLetDecl()
+    std::unique_ptr<VarDeclStmt> parseLetDecl()
     {
-        consume(TokenType::LET, "Expected 'Let'.");
-        consume(TokenType::ID, "Expected identifier in Let declaration.");
+        Token kwTok = consume(TokenType::LET, "Expected 'Let'.");
+        Token idTok = consume(TokenType::ID, "Expected identifier in Let declaration.");
         consume(TokenType::COLON, "Expected ':' after Let identifier.");
-        parseType();
+        PhoenixType type = parseType();
+
+        std::unique_ptr<ExprNode> init = nullptr;
         if (match(TokenType::ASSIGN))
         {
-            parseExpression();
+            init = parseExpression();
         }
         consume(TokenType::TILDE, "Expected '~' to terminate Let declaration.");
+
+        return std::make_unique<VarDeclStmt>(
+            idTok.lexeme, std::move(type), std::move(init), false, kwTok.line, kwTok.col);
     }
 
     // VarOrAssignOrCallStmt = ID ( VarDeclTail | AssignOrCallTail ) "~" .
-    void parseVarOrAssignOrCall()
+    std::unique_ptr<StmtNode> parseVarOrAssignOrCall()
     {
-        consume(TokenType::ID, "Expected identifier.");
+        Token idTok = consume(TokenType::ID, "Expected identifier.");
 
         if (match(TokenType::COLON))
         {
-            parseType();
+            PhoenixType type = parseType();
+            std::unique_ptr<ExprNode> init = nullptr;
             if (match(TokenType::ASSIGN))
             {
-                parseExpression();
+                init = parseExpression();
             }
+            consume(TokenType::TILDE, "Expected '~' to terminate statement.");
+            return std::make_unique<VarDeclStmt>(
+                idTok.lexeme, std::move(type), std::move(init), false, idTok.line, idTok.col);
         }
-        else if (check(TokenType::LBRACKET) || check(TokenType::ASSIGN))
+
+        if (check(TokenType::LBRACKET) || check(TokenType::ASSIGN))
         {
-            parseAssignTailNoTilde();
+            auto tail = parseAssignTailNoTilde();
+            consume(TokenType::TILDE, "Expected '~' to terminate statement.");
+            return std::make_unique<AssignStmt>(
+                idTok.lexeme, std::move(tail.first), std::move(tail.second), idTok.line, idTok.col);
         }
-        else if (match(TokenType::LBRACE))
+
+        if (match(TokenType::LBRACE))
         {
+            std::vector<std::unique_ptr<ExprNode>> args;
             if (!check(TokenType::RBRACE))
             {
-                parseArgList();
+                args = parseArgList();
             }
             consume(TokenType::RBRACE, "Expected '}' after routine arguments.");
+            consume(TokenType::TILDE, "Expected '~' to terminate statement.");
+            return std::make_unique<CallStmt>(
+                idTok.lexeme, std::move(args), idTok.line, idTok.col);
         }
-        else
-        {
-            errorAtCurrent("Expected ':', '=', '[', or '{' after identifier.");
-        }
-        consume(TokenType::TILDE, "Expected '~' to terminate statement.");
+
+        errorAtCurrent("Expected ':', '=', '[', or '{' after identifier.");
+        return nullptr;
     }
 
     // ArgList = Expression { "," Expression } .
-    void parseArgList()
+    std::vector<std::unique_ptr<ExprNode>> parseArgList()
     {
-        parseExpression();
+        std::vector<std::unique_ptr<ExprNode>> args;
+        args.push_back(parseExpression());
         while (match(TokenType::COMMA))
         {
-            parseExpression();
+            args.push_back(parseExpression());
         }
+        return args;
     }
 
     // CheckStmt = "Check" "{" Expression "}" Block { CheckIfClause } [ OtherwiseClause ] ;
-    void parseCheckStmt()
+    std::unique_ptr<CheckStmt> parseCheckStmt()
     {
-        consume(TokenType::CHECK, "Expected 'Check'.");
+        Token checkTok = consume(TokenType::CHECK, "Expected 'Check'.");
         consume(TokenType::LBRACE, "Expected '{' before Check condition.");
+
+        std::unique_ptr<ExprNode> firstCond = nullptr;
         try
         {
-            parseExpression();
+            firstCond = parseExpression();
             consume(TokenType::RBRACE, "Expected '}' after Check condition.");
         }
         catch (const ParseError &)
         {
             recoverToClosingBrace();
         }
-        parseBlock();
+        auto firstBlock = parseBlock();
+
+        std::vector<CheckBranch> branches;
+        branches.push_back(CheckBranch{
+            std::move(firstCond), std::move(firstBlock), checkTok.line, checkTok.col});
 
         while (match(TokenType::CHECKIF))
         {
+            Token elifTok = previous();
             consume(TokenType::LBRACE, "Expected '{' before CheckIf condition.");
+            std::unique_ptr<ExprNode> elifCond = nullptr;
             try
             {
-                parseExpression();
+                elifCond = parseExpression();
                 consume(TokenType::RBRACE, "Expected '}' after CheckIf condition.");
             }
             catch (const ParseError &)
             {
                 recoverToClosingBrace();
             }
-            parseBlock();
+            auto elifBlock = parseBlock();
+            branches.push_back(CheckBranch{
+                std::move(elifCond), std::move(elifBlock), elifTok.line, elifTok.col});
         }
 
+        std::unique_ptr<BlockStmt> otherwiseBlock = nullptr;
         if (match(TokenType::OTHERWISE))
         {
-            parseBlock();
+            otherwiseBlock = parseBlock();
         }
+
+        return std::make_unique<CheckStmt>(
+            std::move(branches), std::move(otherwiseBlock), checkTok.line, checkTok.col);
     }
 
     // WhileLoopStmt = "WhileLoop" "{" Expression "}" Block.
-    void parseWhileLoop()
+    std::unique_ptr<WhileStmt> parseWhileLoop()
     {
-        consume(TokenType::WHILELOOP, "Expected 'WhileLoop'.");
+        Token whileTok = consume(TokenType::WHILELOOP, "Expected 'WhileLoop'.");
         consume(TokenType::LBRACE, "Expected '{' before WhileLoop condition.");
+
+        std::unique_ptr<ExprNode> cond = nullptr;
         try
         {
-            parseExpression();
+            cond = parseExpression();
             consume(TokenType::RBRACE, "Expected '}' after WhileLoop condition.");
         }
         catch (const ParseError &)
         {
             recoverToClosingBrace();
         }
-        parseBlock();
+
+        auto body = parseBlock();
+        return std::make_unique<WhileStmt>(
+            std::move(cond), std::move(body), whileTok.line, whileTok.col);
     }
 
     // ForLoopStmt = "ForLoop" "{" ForInit "~" Expression "~" ForUpdate "}" Block.
-    void parseForLoop()
+    std::unique_ptr<ForStmt> parseForLoop()
     {
-        consume(TokenType::FORLOOP, "Expected 'ForLoop'.");
+        Token forTok = consume(TokenType::FORLOOP, "Expected 'ForLoop'.");
         consume(TokenType::LBRACE, "Expected '{' before ForLoop guard.");
+
+        std::unique_ptr<StmtNode> init = nullptr;
+        std::unique_ptr<ExprNode> cond = nullptr;
+        std::unique_ptr<AssignStmt> update = nullptr;
 
         try
         {
-            parseForInit();
+            init = parseForInit();
             consume(TokenType::TILDE, "Expected '~' after ForLoop initialization.");
 
-            parseExpression();
+            cond = parseExpression();
             consume(TokenType::TILDE, "Expected '~' after ForLoop condition.");
 
-            parseForUpdate();
+            update = parseForUpdate();
             consume(TokenType::RBRACE, "Expected '}' after ForLoop guard.");
         }
         catch (const ParseError &)
@@ -712,72 +804,87 @@ public:
             recoverToClosingBrace();
         }
 
-        parseBlock();
+        auto body = parseBlock();
+        return std::make_unique<ForStmt>(
+            std::move(init), std::move(cond), std::move(update), std::move(body), forTok.line, forTok.col);
     }
 
-    // ForInit  = "Let" ID ":" Type [ "=" Expression ] | ID ( VarDeclTail | AssignTailNoTilde ).
-    void parseForInit()
+    // ForInit = "Let" ID ":" Type [ "=" Expression ] | ID ( VarDeclTail | AssignTailNoTilde ).
+    std::unique_ptr<StmtNode> parseForInit()
     {
         if (check(TokenType::LET))
         {
-            consume(TokenType::LET, "Expected 'Let'.");
-            consume(TokenType::ID, "Expected identifier.");
+            Token letTok = consume(TokenType::LET, "Expected 'Let'.");
+            Token idTok = consume(TokenType::ID, "Expected identifier.");
             consume(TokenType::COLON, "Expected ':'.");
-            parseType();
+            PhoenixType type = parseType();
+
+            std::unique_ptr<ExprNode> init = nullptr;
             if (match(TokenType::ASSIGN))
             {
-                parseExpression();
+                init = parseExpression();
             }
+            return std::make_unique<VarDeclStmt>(
+                idTok.lexeme, std::move(type), std::move(init), false, letTok.line, letTok.col);
         }
-        else if (check(TokenType::ID))
+
+        if (check(TokenType::ID))
         {
-            consume(TokenType::ID, "Expected identifier.");
+            Token idTok = consume(TokenType::ID, "Expected identifier.");
             if (match(TokenType::COLON))
             {
-                parseType();
+                PhoenixType type = parseType();
+                std::unique_ptr<ExprNode> init = nullptr;
                 if (match(TokenType::ASSIGN))
                 {
-                    parseExpression();
+                    init = parseExpression();
                 }
+                return std::make_unique<VarDeclStmt>(
+                    idTok.lexeme, std::move(type), std::move(init), false, idTok.line, idTok.col);
             }
-            else
-            {
-                parseAssignTailNoTilde();
-            }
+
+            auto tail = parseAssignTailNoTilde();
+            return std::make_unique<AssignStmt>(
+                idTok.lexeme, std::move(tail.first), std::move(tail.second), idTok.line, idTok.col);
         }
-        else
-        {
-            errorAtCurrent("Expected initialization in ForLoop.");
-        }
+
+        errorAtCurrent("Expected initialization in ForLoop.");
+        return nullptr;
     }
 
-    // ForUpdate  = ID AssignTailNoTilde.
-    void parseForUpdate()
+    // ForUpdate = ID AssignTailNoTilde.
+    std::unique_ptr<AssignStmt> parseForUpdate()
     {
-        consume(TokenType::ID, "Expected identifier in ForLoop update.");
-        parseAssignTailNoTilde();
+        Token idTok = consume(TokenType::ID, "Expected identifier in ForLoop update.");
+        auto tail = parseAssignTailNoTilde();
+        return std::make_unique<AssignStmt>(
+            idTok.lexeme, std::move(tail.first), std::move(tail.second), idTok.line, idTok.col);
     }
 
-    // AssignTailNoTilde   = { "[" Expression "]" } "=" Expression.
-    void parseAssignTailNoTilde()
+    // AssignTailNoTilde = { "[" Expression "]" } "=" Expression.
+    std::pair<std::vector<std::unique_ptr<ExprNode>>, std::unique_ptr<ExprNode>> parseAssignTailNoTilde()
     {
+        std::vector<std::unique_ptr<ExprNode>> indices;
         while (match(TokenType::LBRACKET))
         {
-            parseExpression();
+            indices.push_back(parseExpression());
             consume(TokenType::RBRACKET, "Expected ']' after array index.");
         }
         consume(TokenType::ASSIGN, "Expected '=' in assignment.");
-        parseExpression();
+        auto value = parseExpression();
+        return {std::move(indices), std::move(value)};
     }
 
     // MulticaseStmt = "Multicase" "{" Expression "}" "(" { WhenClause } [ DefaultClause ] ")".
-    void parseMulticaseStmt()
+    std::unique_ptr<MulticaseStmt> parseMulticaseStmt()
     {
-        consume(TokenType::MULTICASE, "Expected 'Multicase'.");
+        Token mcTok = consume(TokenType::MULTICASE, "Expected 'Multicase'.");
         consume(TokenType::LBRACE, "Expected '{' before Multicase selector.");
+
+        std::unique_ptr<ExprNode> selector = nullptr;
         try
         {
-            parseExpression();
+            selector = parseExpression();
             consume(TokenType::RBRACE, "Expected '}' after Multicase selector.");
         }
         catch (const ParseError &)
@@ -787,12 +894,16 @@ public:
 
         consume(TokenType::LPAREN, "Expected '(' to open Multicase body.");
 
+        std::vector<WhenClause> cases;
         while (match(TokenType::WHEN))
         {
+            Token whenTok = previous();
             try
             {
-                parseCaseLiteral();
-                parseBlock();
+                auto lit = parseCaseLiteral();
+                auto blk = parseBlock();
+                cases.push_back(WhenClause{
+                    std::move(lit), std::move(blk), whenTok.line, whenTok.col});
             }
             catch (const ParseError &)
             {
@@ -806,11 +917,12 @@ public:
             }
         }
 
+        std::unique_ptr<BlockStmt> defaultBlock = nullptr;
         if (match(TokenType::DEFAULT))
         {
             try
             {
-                parseBlock();
+                defaultBlock = parseBlock();
             }
             catch (const ParseError &)
             {
@@ -823,19 +935,23 @@ public:
         }
 
         consume(TokenType::RPAREN, "Expected ')' to close Multicase body.");
+        return std::make_unique<MulticaseStmt>(
+            std::move(selector), std::move(cases), std::move(defaultBlock), mcTok.line, mcTok.col);
     }
 
     // BuiltinStmt = ShowStmt | InputStmt.
-    void parseBuiltinStmt()
+    std::unique_ptr<StmtNode> parseBuiltinStmt()
     {
         if (match(TokenType::SHOW))
         {
+            Token showTok = previous();
             consume(TokenType::LBRACE, "Expected '{' before Show expression.");
             try
             {
-                parseExpression();
+                auto expr = parseExpression();
                 consume(TokenType::RBRACE, "Expected '}' after Show expression.");
                 consume(TokenType::TILDE, "Expected '~' after Show statement.");
+                return std::make_unique<ShowStmt>(std::move(expr), showTok.line, showTok.col);
             }
             catch (const ParseError &)
             {
@@ -844,21 +960,27 @@ public:
                 {
                     advance();
                 }
+                return nullptr;
             }
         }
-        else if (match(TokenType::INPUT))
+
+        if (match(TokenType::INPUT))
         {
+            Token inputTok = previous();
             consume(TokenType::LBRACE, "Expected '{' before Input variable.");
             try
             {
-                consume(TokenType::ID, "Expected identifier in Input.");
-                while(match(TokenType::LBRACKET))
+                Token idTok = consume(TokenType::ID, "Expected identifier in Input.");
+                std::vector<std::unique_ptr<ExprNode>> indices;
+                while (match(TokenType::LBRACKET))
                 {
-                    parseExpression();
-                    consume(TokenType::RBRACKET, "Expected ']' after index expression in Input");
+                    indices.push_back(parseExpression());
+                    consume(TokenType::RBRACKET, "Expected ']' after index expression in Input.");
                 }
                 consume(TokenType::RBRACE, "Expected '}' after Input variable.");
                 consume(TokenType::TILDE, "Expected '~' after Input statement.");
+                return std::make_unique<InputStmt>(
+                    idTok.lexeme, std::move(indices), inputTok.line, inputTok.col);
             }
             catch (const ParseError &)
             {
@@ -867,219 +989,356 @@ public:
                 {
                     advance();
                 }
+                return nullptr;
             }
         }
+
+        return nullptr;
     }
 
     // JumpStmt = ReturnStmt | HaltStmt | SkipStmt ;
-    void parseJumpStmt()
+    std::unique_ptr<StmtNode> parseJumpStmt()
     {
         if (match(TokenType::RETURN))
         {
+            Token retTok = previous();
+            std::unique_ptr<ExprNode> val = nullptr;
             if (!check(TokenType::TILDE))
             {
-                parseExpression();
+                val = parseExpression();
             }
             consume(TokenType::TILDE, "Expected '~' after Return statement.");
+            return std::make_unique<ReturnStmt>(std::move(val), retTok.line, retTok.col);
         }
-        else if (match(TokenType::HALT))
+
+        if (match(TokenType::HALT))
         {
+            Token haltTok = previous();
             consume(TokenType::TILDE, "Expected '~' after Halt statement.");
+            return std::make_unique<HaltStmt>(haltTok.line, haltTok.col);
         }
-        else if (match(TokenType::SKIP))
+
+        if (match(TokenType::SKIP))
         {
+            Token skipTok = previous();
             consume(TokenType::TILDE, "Expected '~' after Skip statement.");
+            return std::make_unique<SkipStmt>(skipTok.line, skipTok.col);
         }
+
+        return nullptr;
     }
 
     // ===========================================
-    // 3. Expression Rules
+    // (3) Expression Rules
 
     // Expression = LogicalOrExpr.
-    void parseExpression()
+    std::unique_ptr<ExprNode> parseExpression()
     {
-        parseLogicalOr();
+        return parseLogicalOr();
     }
 
     // LogicalOrExpr = LogicalAndExpr { "OR" LogicalAndExpr }.
-    void parseLogicalOr()
+    std::unique_ptr<ExprNode> parseLogicalOr()
     {
-        parseLogicalAnd();
+        auto expr = parseLogicalAnd();
         while (match(TokenType::OR))
         {
-            parseLogicalAnd();
+            Token opTok = previous();
+            auto right = parseLogicalAnd();
+            expr = std::make_unique<BinaryExpr>(
+                std::move(expr), BinaryOp::OR, std::move(right), opTok.line, opTok.col);
         }
+        return expr;
     }
 
     // LogicalAndExpr = EqualityExpr { "AND" EqualityExpr }.
-    void parseLogicalAnd()
+    std::unique_ptr<ExprNode> parseLogicalAnd()
     {
-        parseEquality();
+        auto expr = parseEquality();
         while (match(TokenType::AND))
         {
-            parseEquality();
+            Token opTok = previous();
+            auto right = parseEquality();
+            expr = std::make_unique<BinaryExpr>(
+                std::move(expr), BinaryOp::AND, std::move(right), opTok.line, opTok.col);
         }
+        return expr;
     }
 
     // EqualityExpr = RelationalExpr { ( "==" | "!=" ) RelationalExpr }.
-    void parseEquality()
+    std::unique_ptr<ExprNode> parseEquality()
     {
-        parseRelational();
-        while (match(TokenType::EQ_EQ) || match(TokenType::NEQ))
+        auto expr = parseRelational();
+        while (matchAny({TokenType::EQ_EQ, TokenType::NEQ}))
         {
-            parseRelational();
+            Token opTok = previous();
+            BinaryOp op = (opTok.type == TokenType::EQ_EQ) ? BinaryOp::EQ : BinaryOp::NEQ;
+            auto right = parseRelational();
+            expr = std::make_unique<BinaryExpr>(
+                std::move(expr), op, std::move(right), opTok.line, opTok.col);
         }
+        return expr;
     }
 
     // RelationalExpr = AdditiveExpr { ( "<" | "<=" | ">" | ">=" ) AdditiveExpr }.
-    void parseRelational()
+    std::unique_ptr<ExprNode> parseRelational()
     {
-        parseAdditive();
-        while (match(TokenType::LT) || match(TokenType::LTE) ||
-               match(TokenType::GT) || match(TokenType::GTE))
+        auto expr = parseAdditive();
+        while (matchAny({TokenType::LT, TokenType::LTE, TokenType::GT, TokenType::GTE}))
         {
-            parseAdditive();
+            Token opTok = previous();
+            BinaryOp op = BinaryOp::LT;
+            if (opTok.type == TokenType::LTE)
+                op = BinaryOp::LTE;
+            else if (opTok.type == TokenType::GT)
+                op = BinaryOp::GT;
+            else if (opTok.type == TokenType::GTE)
+                op = BinaryOp::GTE;
+
+            auto right = parseAdditive();
+            expr = std::make_unique<BinaryExpr>(
+                std::move(expr), op, std::move(right), opTok.line, opTok.col);
         }
+        return expr;
     }
 
     // AdditiveExpr = MultiplicativeExpr { ( "+" | "-" ) MultiplicativeExpr }.
-    void parseAdditive()
+    std::unique_ptr<ExprNode> parseAdditive()
     {
-        parseMultiplicative();
-        while (match(TokenType::PLUS) || match(TokenType::MINUS))
+        auto expr = parseMultiplicative();
+        while (matchAny({TokenType::PLUS, TokenType::MINUS}))
         {
-            parseMultiplicative();
+            Token opTok = previous();
+            BinaryOp op = (opTok.type == TokenType::PLUS) ? BinaryOp::ADD : BinaryOp::SUB;
+            auto right = parseMultiplicative();
+            expr = std::make_unique<BinaryExpr>(
+                std::move(expr), op, std::move(right), opTok.line, opTok.col);
         }
+        return expr;
     }
 
     // MultiplicativeExpr = UnaryExpr { ( "*" | "/" ) UnaryExpr }.
-    void parseMultiplicative()
+    std::unique_ptr<ExprNode> parseMultiplicative()
     {
-        parseUnary();
-        while (match(TokenType::MUL) || match(TokenType::DIV))
+        auto expr = parseUnary();
+        while (matchAny({TokenType::MUL, TokenType::DIV}))
         {
-            parseUnary();
+            Token opTok = previous();
+            BinaryOp op = (opTok.type == TokenType::MUL) ? BinaryOp::MUL : BinaryOp::DIV;
+            auto right = parseUnary();
+            expr = std::make_unique<BinaryExpr>(
+                std::move(expr), op, std::move(right), opTok.line, opTok.col);
         }
+        return expr;
     }
 
-    // UnaryExpr = [ "-" | "!" ] PrimaryExpr.
-    void parseUnary()
+    // UnaryExpr = ( "-" | "!" ) UnaryExpr | PrimaryExpr ;
+    std::unique_ptr<ExprNode> parseUnary()
     {
-        if (check(TokenType::MINUS) || check(TokenType::NOT))
-        { // Note: '!' is handled in scanner
-            advance();
-            parseUnary();
-        }
-        else
+        if (matchAny({TokenType::MINUS, TokenType::NOT}))
         {
-            parsePrimary();
+            Token opTok = previous();
+            UnaryOp op = (opTok.type == TokenType::MINUS) ? UnaryOp::NEGATE : UnaryOp::NOT;
+            auto right = parseUnary();
+            return std::make_unique<UnaryExpr>(op, std::move(right), opTok.line, opTok.col);
         }
+        return parsePrimary();
     }
 
     // PrimaryExpr = PostfixExpr.
-    void parsePrimary()
+    std::unique_ptr<ExprNode> parsePrimary()
     {
-        parsePostfix();
+        return parsePostfix();
     }
 
     // PostfixExpr = Atom { PostfixSuffix } ;
     // PostfixSuffix = "[" Expression "]" | "{" [ ArgList ] "}" ;
-    void parsePostfix()
+    std::unique_ptr<ExprNode> parsePostfix()
     {
-        parseAtom();
+        auto expr = parseAtom();
 
         while (true)
         {
             if (match(TokenType::LBRACKET))
             {
-                parseExpression();
+                Token lbrack = previous();
+                auto index = parseExpression();
                 consume(TokenType::RBRACKET, "Expected ']' after array index.");
+                expr = std::make_unique<IndexExpr>(
+                    std::move(expr), std::move(index), lbrack.line, lbrack.col);
             }
             else if (match(TokenType::LBRACE))
             {
+                Token lbrace = previous();
+                std::vector<std::unique_ptr<ExprNode>> args;
                 if (!check(TokenType::RBRACE))
                 {
-                    parseArgList();
+                    args = parseArgList();
                 }
                 consume(TokenType::RBRACE, "Expected '}' after routine call arguments.");
+                expr = std::make_unique<CallExpr>(
+                    std::move(expr), std::move(args), lbrace.line, lbrace.col);
             }
             else
             {
                 break;
             }
         }
+
+        return expr;
     }
 
-    // Atom = Literal | ID | ListLiteral | "(" Expression ")" ;
-    void parseAtom()
+    // Atom = Literal | ID | InputExpr | ListLiteral | "(" Expression ")" ;
+    std::unique_ptr<ExprNode> parseAtom()
     {
-
         if (check(TokenType::LEX_ERROR))
         {
             errorAtCurrent("Invalid or unrecognized token '" + peek().lexeme + "' in expression.");
         }
-        
-        if (match(TokenType::INT_LITERAL) || match(TokenType::FLOAT_LITERAL) ||
-            match(TokenType::STRING_LITERAL) || match(TokenType::TRUE_KW) ||
-            match(TokenType::FALSE_KW))
+
+        if (match(TokenType::INT_LITERAL))
         {
-            return;
+            Token tok = previous();
+            long long val = 0;
+            try
+            {
+                val = std::stoll(tok.lexeme);
+            }
+            catch (const std::out_of_range &)
+            {
+                reportError("Integer literal out of 64-bit range.");
+                panicMode = false;
+            }
+            return LiteralExpr::makeInt(val, tok.line, tok.col);
+        }
+
+        if (match(TokenType::FLOAT_LITERAL))
+        {
+            Token tok = previous();
+            double val = 0.0;
+            try
+            {
+                val = std::stod(tok.lexeme);
+            }
+            catch (const std::out_of_range &)
+            {
+                reportError("Float literal out of range.");
+                panicMode = false;
+            }
+            return LiteralExpr::makeFloat(val, tok.line, tok.col);
+        }
+
+        if (match(TokenType::STRING_LITERAL))
+        {
+            Token tok = previous();
+            return LiteralExpr::makeString(unquoteString(tok.lexeme), tok.line, tok.col);
+        }
+
+        if (match(TokenType::TRUE_KW))
+        {
+            Token tok = previous();
+            return LiteralExpr::makeBool(true, tok.line, tok.col);
+        }
+
+        if (match(TokenType::FALSE_KW))
+        {
+            Token tok = previous();
+            return LiteralExpr::makeBool(false, tok.line, tok.col);
         }
 
         if (match(TokenType::ID))
         {
-            return;
+            Token tok = previous();
+            return std::make_unique<VarExpr>(tok.lexeme, tok.line, tok.col);
         }
 
-        if(match(TokenType::INPUT))
+        if (match(TokenType::INPUT))
         {
-            consume(TokenType::LBRACE, "Expected '{' after an 'Input' in expresssion!");
-            consume(TokenType::RBRACE, "Expected '}' after 'Input{' in expression!");
-            return;
+            Token tok = previous();
+            consume(TokenType::LBRACE, "Expected '{' after 'Input' in expression.");
+            consume(TokenType::RBRACE, "Expected '}' after 'Input{' (expression Input takes no arguments).");
+            return std::make_unique<InputExpr>(tok.line, tok.col);
         }
 
         if (match(TokenType::LBRACKET))
         {
+            Token lbrack = previous();
+            std::vector<std::unique_ptr<ExprNode>> elements;
             if (!check(TokenType::RBRACKET))
             {
-                parseExpression();
+                elements.push_back(parseExpression());
                 while (match(TokenType::COMMA))
                 {
-                    parseExpression();
+                    elements.push_back(parseExpression());
                 }
             }
             consume(TokenType::RBRACKET, "Expected ']' at end of list literal.");
-            return;
+            return std::make_unique<ListLiteralExpr>(std::move(elements), lbrack.line, lbrack.col);
         }
 
         if (match(TokenType::LPAREN))
         {
-            parseExpression();
+            auto inner = parseExpression();
             consume(TokenType::RPAREN, "Expected ')' after parenthesized expression.");
-            return;
+            return inner;
         }
 
         errorAtCurrent("Expected expression (literal, identifier, list '[...]', or parenthesized '('...').");
+        return nullptr;
     }
 
     // CaseLiteral = [ "-" ] ( INT_LITERAL | FLOAT_LITERAL )
     //             | STRING_LITERAL
     //             | "True"
     //             | "False" ;
-    void parseCaseLiteral()
+    std::unique_ptr<ExprNode> parseCaseLiteral()
     {
-        if(match(TokenType::MINUS))
+        if (match(TokenType::MINUS))
         {
-            if(!matchAny({TokenType::INT_LITERAL, TokenType::FLOAT_LITERAL}))
+            Token minusTok = previous();
+            if (match(TokenType::INT_LITERAL))
             {
-                errorAtCurrent("Expected integer or float literal after '-' in 'When' clause.");
+                Token numTok = previous();
+                auto lit = LiteralExpr::makeInt(std::stoll(numTok.lexeme), numTok.line, numTok.col);
+                return std::make_unique<UnaryExpr>(UnaryOp::NEGATE, std::move(lit), minusTok.line, minusTok.col);
             }
-            return;
+            if (match(TokenType::FLOAT_LITERAL))
+            {
+                Token numTok = previous();
+                auto lit = LiteralExpr::makeFloat(std::stod(numTok.lexeme), numTok.line, numTok.col);
+                return std::make_unique<UnaryExpr>(UnaryOp::NEGATE, std::move(lit), minusTok.line, minusTok.col);
+            }
+            errorAtCurrent("Expected integer or float literal after '-' in 'When' clause.");
+            return nullptr;
         }
-        if(!matchAny({TokenType::INT_LITERAL, TokenType::FLOAT_LITERAL, TokenType::STRING_LITERAL,
-                        TokenType::TRUE_KW, TokenType::FALSE_KW}))
+
+        if (match(TokenType::INT_LITERAL))
         {
-            errorAtCurrent("Expected constant literal (number, string, 'True', or 'False') in 'When' clause.");
+            Token tok = previous();
+            return LiteralExpr::makeInt(std::stoll(tok.lexeme), tok.line, tok.col);
         }
+        if (match(TokenType::FLOAT_LITERAL))
+        {
+            Token tok = previous();
+            return LiteralExpr::makeFloat(std::stod(tok.lexeme), tok.line, tok.col);
+        }
+        if (match(TokenType::STRING_LITERAL))
+        {
+            Token tok = previous();
+            return LiteralExpr::makeString(unquoteString(tok.lexeme), tok.line, tok.col);
+        }
+        if (match(TokenType::TRUE_KW))
+        {
+            Token tok = previous();
+            return LiteralExpr::makeBool(true, tok.line, tok.col);
+        }
+        if (match(TokenType::FALSE_KW))
+        {
+            Token tok = previous();
+            return LiteralExpr::makeBool(false, tok.line, tok.col);
+        }
+
+        errorAtCurrent("Expected constant literal (number, string, 'True', or 'False') in 'When' clause.");
+        return nullptr;
     }
 };
