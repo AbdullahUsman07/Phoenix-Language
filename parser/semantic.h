@@ -172,6 +172,8 @@ private:
             }
         }
 
+        symTable.printActiveScopes("End of Routine '" + routine.name + "'");
+        symTable.exitScope();
         symTable.exitScope();
     }
 
@@ -1150,7 +1152,7 @@ public:
     bool analyze(ProgramNode &program)
     {
         registerRoutines(program);
-
+        symTable.printActiveScopes("Global Scope (After Pass 1)");
         for (const auto &routine : program.routines)
         {
             if (routine)
