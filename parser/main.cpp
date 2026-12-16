@@ -6,6 +6,7 @@
 #include <string>
 #include "parser.h"
 #include "semantic.h"
+#include "ast_print.h"
 
 
 
@@ -61,10 +62,10 @@ int main(int argc, char* argv[]) {
     std::cout << " Phase 3: Semantic Analysis\n";
     std::cout << "========================================\n";
     PhoenixSemanticAnalyzer analyzer;
-    if (parser.getErrorCount() > 0 || !analyzer.analyze(*ast))
-    {
-        return 1;
-    }
+    bool ok = analyzer.analyze(*ast);
 
-    return 0;
+    ASTPrinter printer;
+    printer.print(*ast);
+
+    return ok ? 0 : 1;
 }
