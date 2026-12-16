@@ -409,7 +409,7 @@ public:
             }
 
             // soft recovery for invalid/ missing routine names
-            if(check(TokenType::ID))
+            if (check(TokenType::ID))
             {
                 advance();
             }
@@ -791,7 +791,7 @@ public:
         {
             try
             {
-                parseLiteral();
+                parseCaseLiteral();
                 parseBlock();
             }
             catch (const ParseError &)
@@ -852,6 +852,11 @@ public:
             try
             {
                 consume(TokenType::ID, "Expected identifier in Input.");
+                while(match(TokenType::LBRACKET))
+                {
+                    parseExpression();
+                    consume(TokenType::RBRACKET, "Expected ']' after index expression in Input");
+                }
                 consume(TokenType::RBRACE, "Expected '}' after Input variable.");
                 consume(TokenType::TILDE, "Expected '~' after Input statement.");
             }
@@ -1020,6 +1025,13 @@ public:
             return;
         }
 
+        if(match(TokenType::INPUT))
+        {
+            consume(TokenType::LBRACE, "Expected '{' after an 'Input' in expresssion!");
+            consume(TokenType::RBRACE, "Expected '}' after 'Input{' in expression!");
+            return;
+        }
+
         if (match(TokenType::LBRACKET))
         {
             if (!check(TokenType::RBRACKET))
@@ -1044,8 +1056,24 @@ public:
         errorAtCurrent("Expected expression (literal, identifier, list '[...]', or parenthesized '('...').");
     }
 
-    void parseLiteral()
+    // CaseLiteral = [ "-" ] ( INT_LITERAL | FLOAT_LITERAL )
+    //             | STRING_LITERAL
+    //             | "True"
+    //             | "False" ;
+    void parseCaseLiteral()
     {
-        parseAtom();
+        if(match(TokenType::MINUS))
+        {
+            if(!matchAny({TokenType::INT_LITERAL, TokenType::FLOAT_LITERAL}))
+            {
+                errorAtCurrent("Expected integer or float literal after '-' in 'When' clause.");
+            }
+            return;
+        }
+        if(!matchAny({TokenType::INT_LITERAL, TokenType::FLOAT_LITERAL, TokenType::STRING_LITERAL,
+                        TokenType::TRUE_KW, TokenType::FALSE_KW}))
+        {
+            errorAtCurrent("Expected constant literal (number, string, 'True', or 'False') in 'When' clause.");
+        }
     }
 };
