@@ -36,6 +36,7 @@ enum class TokenType
     FALSE_KW,
     AND,
     OR,
+    NOT,
 
     // Identifiers & Literals
     ID,
@@ -150,6 +151,8 @@ std::string tokenTypeToString(TokenType type)
         return "EQ_EQ";
     case TokenType::NEQ:
         return "NEQ";
+    case TokenType::NOT:
+        return "NOT";
     case TokenType::LT:
         return "LT";
     case TokenType::LTE:
@@ -422,10 +425,7 @@ private:
             addToken(match('=') ? TokenType::GTE : TokenType::GT);
             break;
         case '!':
-            if (match('='))
-                addToken(TokenType::NEQ);
-            else
-                lexicalError("Unexpected '!'. Did you mean '!='?");
+            addToken(match('=') ? TokenType::NEQ : TokenType::NOT);
             break;
 
         // Comments and Multiplication
@@ -543,36 +543,36 @@ public:
 };
 
 // 4. Driver Code
-int main(int argc, char *argv[])
-{
-    if (argc != 2)
-    {
-        std::cerr << "Usage: phoenix_scanner <file.px>\n";
-        return 1;
-    }
+// int main(int argc, char *argv[])
+// {
+//     if (argc != 2)
+//     {
+//         std::cerr << "Usage: phoenix_scanner <file.px>\n";
+//         return 1;
+//     }
 
-    std::ifstream file(argv[1]);
-    if (!file.is_open())
-    {
-        std::cerr << "Failed to open file: " << argv[1] << "\n";
-        return 1;
-    }
+//     std::ifstream file(argv[1]);
+//     if (!file.is_open())
+//     {
+//         std::cerr << "Failed to open file: " << argv[1] << "\n";
+//         return 1;
+//     }
 
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    std::string sourceCode = buffer.str();
+//     std::stringstream buffer;
+//     buffer << file.rdbuf();
+//     std::string sourceCode = buffer.str();
 
-    PhoenixScanner scanner(sourceCode);
-    std::vector<Token> tokens = scanner.scanTokens();
+//     PhoenixScanner scanner(sourceCode);
+//     std::vector<Token> tokens = scanner.scanTokens();
 
-    std::cout << "--- Scanning Complete ---\n";
-    for (const auto &token : tokens)
-    {
-        if (token.type != TokenType::LEX_ERROR)
-        {
-            std::cout << token.toString() << "\n";
-        }
-    }
+//     std::cout << "--- Scanning Complete ---\n";
+//     for (const auto &token : tokens)
+//     {
+//         if (token.type != TokenType::LEX_ERROR)
+//         {
+//             std::cout << token.toString() << "\n";
+//         }
+//     }
 
-    return 0;
-}
+//     return 0;
+// }

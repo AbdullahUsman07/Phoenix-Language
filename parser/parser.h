@@ -965,7 +965,7 @@ public:
     // UnaryExpr = [ "-" | "!" ] PrimaryExpr.
     void parseUnary()
     {
-        if (check(TokenType::MINUS) || check(TokenType::LEX_ERROR))
+        if (check(TokenType::MINUS) || check(TokenType::NOT))
         { // Note: '!' is handled in scanner
             advance();
             parseUnary();
@@ -1013,6 +1013,12 @@ public:
     // Atom = Literal | ID | ListLiteral | "(" Expression ")" ;
     void parseAtom()
     {
+
+        if (check(TokenType::LEX_ERROR))
+        {
+            errorAtCurrent("Invalid or unrecognized token '" + peek().lexeme + "' in expression.");
+        }
+        
         if (match(TokenType::INT_LITERAL) || match(TokenType::FLOAT_LITERAL) ||
             match(TokenType::STRING_LITERAL) || match(TokenType::TRUE_KW) ||
             match(TokenType::FALSE_KW))
