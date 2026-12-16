@@ -72,7 +72,7 @@ enum class SymbolKind
 {
     VARIABLE,
     PARAMETER,
-    ROUTING
+    ROUTINE
 };
 
 struct Symbol

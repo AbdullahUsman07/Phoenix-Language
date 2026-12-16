@@ -5,6 +5,7 @@
 #include <vector>
 #include <string>
 #include "parser.h"
+#include "semantic.h"
 
 
 
@@ -50,7 +51,20 @@ int main(int argc, char* argv[]) {
     std::cout << "========================================\n";
 
     PhoenixParser parser(tokens);
-    parser.parseProgram();
+    std::unique_ptr<ProgramNode> ast = parser.parseProgram();
+    if (!ast)
+    {
+        return 1;
+    }
+    
+    std::cout << "========================================\n";
+    std::cout << " Phase 3: Semantic Analysis\n";
+    std::cout << "========================================\n";
+    PhoenixSemanticAnalyzer analyzer;
+    if (parser.getErrorCount() > 0 || !analyzer.analyze(*ast))
+    {
+        return 1;
+    }
 
-    return (parser.getErrorCount() == 0) ? 0 : 1;
+    return 0;
 }
