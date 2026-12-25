@@ -64,8 +64,13 @@ int main(int argc, char* argv[]) {
     PhoenixSemanticAnalyzer analyzer;
     bool ok = analyzer.analyze(*ast);
 
+    analyzer.getSymbolTable().printAllScopes();
+
     ASTPrinter printer;
     printer.print(*ast);
+
+    // Later stage: keep `analyzer` alive while passing `*ast` and
+    // `analyzer.getSymbolTable()` to your C++ code generator.
 
     return ok ? 0 : 1;
 }

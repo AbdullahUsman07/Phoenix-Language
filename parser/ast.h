@@ -106,6 +106,7 @@ struct LiteralExpr: public ExprNode
 struct VarExpr: public ExprNode
 {
     std::string name;
+    Symbol *resolvedSymbol = nullptr;
 
     VarExpr(std::string n, int l, int c): ExprNode(l, c), name(std::move(n)){}
 };
@@ -133,6 +134,7 @@ struct CallExpr : public ExprNode
 {
     std::unique_ptr<ExprNode> callee;
     std::vector<std::unique_ptr<ExprNode>> args;
+    Symbol *resolvedSymbol = nullptr;
 
     CallExpr(std::unique_ptr<ExprNode> fn, std::vector<std::unique_ptr<ExprNode>> a, int l, int c)
         : ExprNode(l, c), callee(std::move(fn)), args(std::move(a)) {}
@@ -169,6 +171,7 @@ struct InputExpr : public ExprNode
 struct BlockStmt : public StmtNode
 {
     std::vector<std::unique_ptr<StmtNode>> statements;
+    Scope *scope = nullptr;
 
     BlockStmt(std::vector<std::unique_ptr<StmtNode>> stmts, int l, int c):
         StmtNode(l, c), statements(std::move(stmts)) {}
@@ -181,6 +184,7 @@ struct VarDeclStmt : public StmtNode
     PhoenixType declaredType;
     std::unique_ptr<ExprNode> initializer; // nullptr if omitted in 'Let' or 'ID : Type'
     bool isConst = false;
+    Symbol *resolvedSymbol = nullptr;
 
     VarDeclStmt(std::string n, PhoenixType t, std::unique_ptr<ExprNode> init, bool constant, int l, int c)
         : StmtNode(l, c),
@@ -196,6 +200,7 @@ struct AssignStmt : public StmtNode
     std::string targetName;
     std::vector<std::unique_ptr<ExprNode>> indices; // Empty for scalar assignment; non-empty for list element assignment
     std::unique_ptr<ExprNode> value;
+    Symbol *resolvedSymbol = nullptr;
 
     AssignStmt(std::string target,
                std::vector<std::unique_ptr<ExprNode>> idx,
@@ -213,6 +218,7 @@ struct CallStmt : public StmtNode
 {
     std::string callee;
     std::vector<std::unique_ptr<ExprNode>> args;
+    Symbol *resolvedSymbol = nullptr;
 
     CallStmt(std::string fnName, std::vector<std::unique_ptr<ExprNode>> a, int l, int c)
         : StmtNode(l, c), callee(std::move(fnName)), args(std::move(a)) {}
@@ -252,6 +258,7 @@ struct ForStmt : public StmtNode
     std::unique_ptr<ExprNode> condition;
     std::unique_ptr<AssignStmt> update;
     std::unique_ptr<BlockStmt> body;
+    Scope *scope = nullptr;
 
     ForStmt(std::unique_ptr<StmtNode> i,
             std::unique_ptr<ExprNode> cond,
@@ -305,6 +312,7 @@ struct InputStmt : public StmtNode
 {
     std::string targetName;
     std::vector<std::unique_ptr<ExprNode>> indices;
+    Symbol *resolvedSymbol = nullptr;
 
     InputStmt(std::string target, std::vector<std::unique_ptr<ExprNode>> idx, int l, int c)
         : StmtNode(l, c), targetName(std::move(target)), indices(std::move(idx)) {}
@@ -345,6 +353,7 @@ struct RoutineDeclNode : public ASTNode
     std::vector<ParamNode> params;
     PhoenixType returnType;
     std::unique_ptr<BlockStmt> body;
+    Scope *scope = nullptr;
 
     RoutineDeclNode(std::string n,
                     std::vector<ParamNode> p,

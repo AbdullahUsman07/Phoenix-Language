@@ -1,7 +1,7 @@
-
 // semantic.h
 #pragma once
 
+#include <algorithm>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -130,7 +130,7 @@ private:
         currentReturnType = routine.returnType;
         loopDepth = 0;
 
-        symTable.enterScope();
+        routine.scope = symTable.enterScope("Routine '" + routine.name + "'");
 
         // Register parameters in the routine's top-level scope
         for (const auto &param : routine.params)
@@ -172,16 +172,21 @@ private:
             }
         }
 
-        symTable.printActiveScopes("End of Routine '" + routine.name + "'");
-        symTable.exitScope();
+        // Scope stays preserved in the tree; cursor simply returns to Global
         symTable.exitScope();
     }
 
-    void analyzeBlock(BlockStmt &block, bool createNewScope = true)
+    void analyzeBlock(BlockStmt &block,
+                      bool createNewScope = true,
+                      const std::string &scopeLabel = "Block")
     {
         if (createNewScope)
         {
-            symTable.enterScope();
+            block.scope = symTable.enterScope(scopeLabel);
+        }
+        else
+        {
+            block.scope = symTable.getCurrent();
         }
 
         for (const auto &stmt : block.statements)
@@ -361,6 +366,10 @@ private:
             reportError(decl.line, decl.col,
                         "Redeclaration of identifier '" + decl.name + "' in the same scope.");
         }
+        else
+        {
+            decl.resolvedSymbol = symTable.resolveLocal(decl.name);
+        }
     }
 
     void analyzeAssign(AssignStmt &assign)
@@ -383,6 +392,8 @@ private:
                         "Cannot assign a value to routine '" + assign.targetName + "'.");
             return;
         }
+
+        assign.resolvedSymbol = sym;
 
         if (sym->isConst)
         {
@@ -465,13 +476,15 @@ private:
             return;
         }
 
+        call.resolvedSymbol = sym;
         verifyArguments(call.callee, sym->paramTypes, call.args, call.line, call.col);
     }
 
     void analyzeCheckStmt(CheckStmt &chk)
     {
-        for (const auto &branch : chk.branches)
+        for (size_t i = 0; i < chk.branches.size(); ++i)
         {
+            const auto &branch = chk.branches[i];
             if (branch.condition)
             {
                 analyzeExpression(*branch.condition);
@@ -485,13 +498,16 @@ private:
             }
             if (branch.block)
             {
-                analyzeBlock(*branch.block, /*createNewScope=*/true);
+                std::string label = (i == 0 ? "Check" : "CheckIf") +
+                                    std::string(" (L") + std::to_string(branch.line) + ")";
+                analyzeBlock(*branch.block, /*createNewScope=*/true, label);
             }
         }
 
         if (chk.otherwiseBlock)
         {
-            analyzeBlock(*chk.otherwiseBlock, /*createNewScope=*/true);
+            analyzeBlock(*chk.otherwiseBlock, /*createNewScope=*/true,
+                         "Otherwise (L" + std::to_string(chk.otherwiseBlock->line) + ")");
         }
     }
 
@@ -512,15 +528,16 @@ private:
         loopDepth++;
         if (whl.body)
         {
-            analyzeBlock(*whl.body, /*createNewScope=*/true);
+            analyzeBlock(*whl.body, /*createNewScope=*/true,
+                         "WhileLoop (L" + std::to_string(whl.line) + ")");
         }
         loopDepth--;
     }
 
     void analyzeForStmt(ForStmt &fr)
     {
-        // Scope loop initializer variables (e.g., ForLoop { Let _i: Integer = 0 ~ ... }) to the loop
-        symTable.enterScope();
+        // Preserves loop initializer variables (e.g., Let _i: Integer = 0) in their own scope
+        fr.scope = symTable.enterScope("ForLoop Header (L" + std::to_string(fr.line) + ")");
 
         if (fr.init)
         {
@@ -547,7 +564,8 @@ private:
         loopDepth++;
         if (fr.body)
         {
-            analyzeBlock(*fr.body, /*createNewScope=*/true);
+            analyzeBlock(*fr.body, /*createNewScope=*/true,
+                         "ForLoop Body (L" + std::to_string(fr.line) + ")");
         }
         loopDepth--;
 
@@ -627,13 +645,15 @@ private:
 
             if (wc.block)
             {
-                analyzeBlock(*wc.block, /*createNewScope=*/true);
+                analyzeBlock(*wc.block, /*createNewScope=*/true,
+                             "When (L" + std::to_string(wc.line) + ")");
             }
         }
 
         if (mc.defaultBlock)
         {
-            analyzeBlock(*mc.defaultBlock, /*createNewScope=*/true);
+            analyzeBlock(*mc.defaultBlock, /*createNewScope=*/true,
+                         "Default (L" + std::to_string(mc.defaultBlock->line) + ")");
         }
     }
 
@@ -666,6 +686,8 @@ private:
                         "Cannot read 'Input' into routine '" + inp.targetName + "'.");
             return;
         }
+
+        inp.resolvedSymbol = sym;
 
         if (sym->isConst)
         {
@@ -827,6 +849,7 @@ private:
                 reportError(var->line, var->col,
                             "Variable '" + var->name + "' is used before being initialized.");
             }
+            var->resolvedSymbol = sym;
             var->inferredType = sym->type;
             return;
         }
@@ -1023,6 +1046,8 @@ private:
             return;
         }
 
+        varCallee->resolvedSymbol = sym;
+        call.resolvedSymbol = sym;
         verifyArguments(varCallee->name, sym->paramTypes, call.args, call.line, call.col);
 
         if (sym->type.kind == TypeKind::NOTHING)
@@ -1149,10 +1174,13 @@ private:
 public:
     int getErrorCount() const { return errorCount; }
 
+    const SymbolTable &getSymbolTable() const { return symTable; }
+    SymbolTable &getSymbolTable() { return symTable; }
+
     bool analyze(ProgramNode &program)
     {
         registerRoutines(program);
-        symTable.printActiveScopes("Global Scope (After Pass 1)");
+
         for (const auto &routine : program.routines)
         {
             if (routine)

@@ -1,12 +1,13 @@
-
+// symbol_table.h
 #pragma once
 
+#include <algorithm>
+#include <iomanip>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include <iomanip>
-#include <iostream>
 
 enum class TypeKind
 {
@@ -16,13 +17,13 @@ enum class TypeKind
     STRING,
     NOTHING,
     LIST,
-    ERROR
+    ERROR // Fallback marker type used to prevent chain-reaction errors after a failed lookup
 };
 
 struct PhoenixType
 {
     TypeKind kind = TypeKind::ERROR;
-    std::shared_ptr<PhoenixType> elementType = nullptr; // used when kind == TypeKind::LIST
+    std::shared_ptr<PhoenixType> elementType = nullptr; // Used when kind == TypeKind::LIST
 
     static PhoenixType makePrimitive(TypeKind k)
     {
@@ -83,136 +84,213 @@ struct Symbol
     SymbolKind kind = SymbolKind::VARIABLE;
     PhoenixType type;                    // Variable/parameter type, or routine return type
     bool isConst = false;                // True for 'Const' declarations
-    bool isInitialized = false;          // tracks whether 'Let' was initialized
+    bool isInitialized = false;          // Tracks whether 'Let' was initialized
     std::vector<PhoenixType> paramTypes; // Populated when kind == SymbolKind::ROUTINE
     int line = 0;
     int col = 0;
 };
 
+struct Scope
+{
+    int id = 0;
+    int depth = 0;
+    std::string label;
+    Scope *parent = nullptr;
+    std::unordered_map<std::string, Symbol> symbols;
+    std::vector<std::unique_ptr<Scope>> children;
+
+    Scope(int scopeId, int scopeDepth, std::string scopeLabel, Scope *parentScope = nullptr)
+        : id(scopeId), depth(scopeDepth), label(std::move(scopeLabel)), parent(parentScope) {}
+};
+
 class SymbolTable
 {
 private:
-    // index 0 is always the global scope (routines); indcies +1 for nested local scopes
-    std::vector<std::unordered_map<std::string, Symbol>> scopes;
+    std::unique_ptr<Scope> root;
+    Scope *current = nullptr;
+    int nextScopeId = 0;
+
+    void printScopeTable(const Scope &scope, const std::string &indent) const
+    {
+        std::cout << "\n" << indent << "[Scope #" << scope.id
+                  << " | Level " << scope.depth
+                  << " | " << scope.label;
+        if (scope.parent)
+        {
+            std::cout << " | Parent: #" << scope.parent->id;
+        }
+        std::cout << "]\n";
+
+        if (scope.symbols.empty())
+        {
+            std::cout << indent << "  (empty)\n";
+            return;
+        }
+
+        std::cout << indent << "  " << std::left
+                  << std::setw(18) << "Name"
+                  << std::setw(12) << "Kind"
+                  << std::setw(22) << "Type"
+                  << std::setw(8) << "Const"
+                  << std::setw(8) << "Init"
+                  << "Details\n";
+        std::cout << indent << "  " << std::string(78, '-') << "\n";
+
+        for (const auto &entry : scope.symbols)
+        {
+            const Symbol &s = entry.second;
+            std::string kindStr = (s.kind == SymbolKind::ROUTINE)     ? "Routine"
+                                : (s.kind == SymbolKind::PARAMETER) ? "Param"
+                                                                    : "Var";
+
+            std::string details = "Line " + std::to_string(s.line);
+            if (s.kind == SymbolKind::ROUTINE)
+            {
+                details += " | Params: (";
+                for (size_t i = 0; i < s.paramTypes.size(); ++i)
+                {
+                    if (i > 0)
+                        details += ", ";
+                    details += s.paramTypes[i].toString();
+                }
+                details += ")";
+            }
+
+            std::cout << indent << "  " << std::left
+                      << std::setw(18) << s.name
+                      << std::setw(12) << kindStr
+                      << std::setw(22) << s.type.toString()
+                      << std::setw(8) << (s.isConst ? "Yes" : "No")
+                      << std::setw(8) << (s.isInitialized ? "Yes" : "No")
+                      << details << "\n";
+        }
+    }
+
+    void printScopeSubtree(const Scope &scope) const
+    {
+        std::string indent(static_cast<size_t>(scope.depth) * 2, ' ');
+        printScopeTable(scope, indent);
+
+        for (const auto &child : scope.children)
+        {
+            if (child)
+            {
+                printScopeSubtree(*child);
+            }
+        }
+    }
 
 public:
     SymbolTable()
     {
-        enterScope();
+        root = std::make_unique<Scope>(nextScopeId++, 0, "Global", nullptr);
+        current = root.get();
     }
 
-    void enterScope()
+    // Creates and enters a child scope under `current`, returning a stable pointer to it
+    Scope *enterScope(const std::string &label = "Block")
     {
-        scopes.emplace_back();
+        auto child = std::make_unique<Scope>(nextScopeId++, current->depth + 1, label, current);
+        Scope *rawPtr = child.get();
+        current->children.push_back(std::move(child));
+        current = rawPtr;
+        return rawPtr;
     }
 
+    // Moves back up to the parent scope WITHOUT deleting the exited scope
     void exitScope()
     {
-        if (scopes.size() > 1)
+        if (current && current->parent)
         {
-            scopes.pop_back();
+            current = current->parent;
         }
     }
 
-    // defines a symbol in the current scope
-    // returns false if the identifier already exsists in the exact scope
+    Scope *getCurrent() const { return current; }
+    const Scope *getRoot() const { return root.get(); }
+
+    // Defines a symbol in the current scope.
+    // Returns false if the identifier already exists in this exact scope.
     bool define(const Symbol &sym)
     {
-        auto &currentScope = scopes.back();
-
-        if (currentScope.find(sym.name) != currentScope.end())
-            return false; // meaning: identifier already exists in the scope
-
-        currentScope[sym.name] = sym;
+        if (current->symbols.find(sym.name) != current->symbols.end())
+        {
+            return false;
+        }
+        current->symbols[sym.name] = sym;
         return true;
     }
 
-    // Defines a routine signature directly in the global scope (part 1)
+    // Defines a routine signature directly in the global scope (Pass 1).
     bool defineGlobal(const Symbol &sym)
     {
-        auto &globalScope = scopes.front();
-
-        if (globalScope.find(sym.name) != globalScope.end())
+        if (root->symbols.find(sym.name) != root->symbols.end())
+        {
             return false;
-
-        globalScope[sym.name] = sym;
+        }
+        root->symbols[sym.name] = sym;
         return true;
     }
 
-    // searches from the innermost active scope outward to global scope
+    // Searches upward through parent pointers only, keeping sibling scopes isolated.
     Symbol *resolve(const std::string &name)
     {
-        for (auto it = scopes.rbegin(); it != scopes.rend(); it++)
+        for (Scope *s = current; s != nullptr; s = s->parent)
         {
-            auto found = it->find(name);
-            if (found != it->end())
+            auto found = s->symbols.find(name);
+            if (found != s->symbols.end())
             {
-                return &found->second; // when found, returns the symbol
+                return &found->second;
             }
         }
         return nullptr;
     }
 
-    // checks only the current scope (looks for duplicate paramters and declaration checks)
-    Symbol *resolveLocal(const std::string &name)
+    // Lookup starting from any saved AST node's Scope* (useful during C++ code generation)
+    const Symbol *resolveFrom(const Scope *startScope, const std::string &name) const
     {
-        auto &currentScope = scopes.back();
-        auto found = currentScope.find(name);
-        return (found != currentScope.end()) ? &found->second : nullptr;
+        for (const Scope *s = startScope; s != nullptr; s = s->parent)
+        {
+            auto found = s->symbols.find(name);
+            if (found != s->symbols.end())
+            {
+                return &found->second;
+            }
+        }
+        return nullptr;
     }
 
-    // Prints all currently active scopes from global (0) down to the innermost block
+    // Checks only the current scope (duplicate parameter or local redeclaration checks).
+    Symbol *resolveLocal(const std::string &name)
+    {
+        auto found = current->symbols.find(name);
+        return (found != current->symbols.end()) ? &found->second : nullptr;
+    }
+
+    // Prints only the active chain from global (0) down to `current`
     void printActiveScopes(const std::string &header) const
     {
-        std::cout << "\n=== Symbol Table Snapshot: " << header << " ===\n";
-        for (size_t level = 0; level < scopes.size(); ++level)
+        std::vector<const Scope *> chain;
+        for (const Scope *s = current; s != nullptr; s = s->parent)
         {
-            std::cout << "[Scope Level " << level
-                      << (level == 0 ? " - Global" : " - Local") << "]\n";
+            chain.push_back(s);
+        }
+        std::reverse(chain.begin(), chain.end());
 
-            if (scopes[level].empty())
-            {
-                std::cout << "  (empty)\n";
-                continue;
-            }
+        std::cout << "\n=== Active Symbol Table Snapshot: " << header << " ===\n";
+        for (const Scope *s : chain)
+        {
+            printScopeTable(*s, "");
+        }
+    }
 
-            std::cout << "  " << std::left
-                      << std::setw(18) << "Name"
-                      << std::setw(12) << "Kind"
-                      << std::setw(20) << "Type"
-                      << std::setw(8) << "Const"
-                      << std::setw(8) << "Init"
-                      << "Details\n";
-            std::cout << "  " << std::string(74, '-') << "\n";
-
-            for (const auto &entry : scopes[level])
-            {
-                const Symbol &s = entry.second;
-                std::string kindStr = (s.kind == SymbolKind::ROUTINE)     ? "Routine"
-                                      : (s.kind == SymbolKind::PARAMETER) ? "Param"
-                                                                          : "Var";
-
-                std::string details = "Line " + std::to_string(s.line);
-                if (s.kind == SymbolKind::ROUTINE)
-                {
-                    details += " | Params: (";
-                    for (size_t i = 0; i < s.paramTypes.size(); ++i)
-                    {
-                        if (i > 0)
-                            details += ", ";
-                        details += s.paramTypes[i].toString();
-                    }
-                    details += ")";
-                }
-
-                std::cout << "  " << std::left
-                          << std::setw(18) << s.name
-                          << std::setw(12) << kindStr
-                          << std::setw(20) << s.type.toString()
-                          << std::setw(8) << (s.isConst ? "Yes" : "No")
-                          << std::setw(8) << (s.isInitialized ? "Yes" : "No")
-                          << details << "\n";
-            }
+    // Prints the entire preserved scope tree after semantic analysis completes
+    void printAllScopes() const
+    {
+        std::cout << "\n=== Complete Preserved Symbol Table (Scope Tree) ===\n";
+        if (root)
+        {
+            printScopeSubtree(*root);
         }
     }
 };
