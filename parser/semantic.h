@@ -2,12 +2,15 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_set>
 #include <vector>
 #include "ast.h"
+#include "diagnostic.h"
 #include "symbol_table.h"
 
 class PhoenixSemanticAnalyzer
@@ -15,6 +18,7 @@ class PhoenixSemanticAnalyzer
 private:
     SymbolTable symTable;
     int errorCount = 0;
+    std::vector<PhoenixDiagnostic> diagnostics;
 
     // Contextual state for the currently analyzed routine
     PhoenixType currentReturnType = PhoenixType::makePrimitive(TypeKind::NOTHING);
@@ -24,8 +28,7 @@ private:
     void reportError(int line, int col, const std::string &message)
     {
         errorCount++;
-        std::cerr << "[Semantic Error] Line " << line << ", Col " << col
-                  << ": " << message << "\n";
+        diagnostics.push_back({DiagnosticStage::SEMANTIC, line, col, message});
     }
 
     // 'Nothing' is only valid as a routine return type, never for variables, parameters, or List elements
@@ -805,7 +808,9 @@ private:
     // Expression Analysis (Bottom-Up Type Inference)
     // ========================================================================
 
-    void analyzeExpression(ExprNode &expr, const PhoenixType *expectedType = nullptr)
+    void analyzeExpression(ExprNode &expr,
+                           const PhoenixType *expectedType = nullptr,
+                           bool allowMinimumIntegerMagnitude = false)
     {
         if (auto *lit = dynamic_cast<LiteralExpr *>(&expr))
         {
@@ -813,6 +818,13 @@ private:
             {
             case LiteralKind::INT:
                 lit->inferredType = PhoenixType::makePrimitive(TypeKind::INTEGER);
+                if (lit->intVal > std::numeric_limits<std::int32_t>::max() &&
+                    !(allowMinimumIntegerMagnitude &&
+                      lit->intVal == static_cast<long long>(std::numeric_limits<std::int32_t>::max()) + 1))
+                {
+                    reportError(lit->line, lit->col,
+                                "Integer literal is outside the signed 32-bit range.");
+                }
                 break;
             case LiteralKind::FLOAT:
                 lit->inferredType = PhoenixType::makePrimitive(TypeKind::FLOAT);
@@ -856,7 +868,13 @@ private:
 
         if (auto *un = dynamic_cast<UnaryExpr *>(&expr))
         {
-            analyzeExpression(*un->right);
+            const auto *intLiteral = dynamic_cast<const LiteralExpr *>(un->right.get());
+            const bool allowMinimumIntegerMagnitude =
+                un->op == UnaryOp::NEGATE && intLiteral &&
+                intLiteral->kind == LiteralKind::INT &&
+                intLiteral->intVal ==
+                    static_cast<long long>(std::numeric_limits<std::int32_t>::max()) + 1;
+            analyzeExpression(*un->right, nullptr, allowMinimumIntegerMagnitude);
             const PhoenixType &rt = un->right->inferredType;
 
             if (rt.kind == TypeKind::ERROR)
@@ -1173,11 +1191,12 @@ private:
 
 public:
     int getErrorCount() const { return errorCount; }
+    const std::vector<PhoenixDiagnostic> &getDiagnostics() const { return diagnostics; }
 
     const SymbolTable &getSymbolTable() const { return symTable; }
     SymbolTable &getSymbolTable() { return symTable; }
 
-    bool analyze(ProgramNode &program)
+    bool analyze(ProgramNode &program, bool printSummary = true)
     {
         registerRoutines(program);
 
@@ -1189,14 +1208,19 @@ public:
             }
         }
 
-        std::cout << "\n--- Semantic Analysis Finished ---\n";
-        if (errorCount == 0)
+        if (printSummary)
         {
-            std::cout << "Status: Success! 0 Semantic Errors Found.\n";
-            return true;
+            std::cout << "\n--- Semantic Analysis Finished ---\n";
+            if (errorCount == 0)
+            {
+                std::cout << "Status: Success! 0 Semantic Errors Found.\n";
+            }
+            else
+            {
+                std::cout << "Status: Failed! " << errorCount << " Semantic Error(s) Detected.\n";
+            }
         }
 
-        std::cout << "Status: Failed! " << errorCount << " Semantic Error(s) Detected.\n";
-        return false;
+        return errorCount == 0;
     }
 };

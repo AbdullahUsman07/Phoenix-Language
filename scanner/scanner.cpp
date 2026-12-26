@@ -5,6 +5,7 @@
 #include <string>
 #include <unordered_map>
 #include <cctype>
+#include "../parser/diagnostic.h"
 
 // 1. Define Token Types
 enum class TokenType
@@ -214,6 +215,7 @@ class PhoenixScanner
 private:
     std::string source;
     std::vector<Token> tokens;
+    std::vector<PhoenixDiagnostic> diagnostics;
     std::unordered_map<std::string, TokenType> keywords;
 
     int start = 0;
@@ -253,7 +255,7 @@ private:
         keywords["OR"] = TokenType::OR;
     }
 
-    bool isAtEnd() const { return current >= source.length(); }
+    bool isAtEnd() const { return static_cast<size_t>(current) >= source.length(); }
 
     char advance()
     {
@@ -272,7 +274,7 @@ private:
 
     char peek(int position = 0) const
     {
-        if (current + position >= source.length())
+        if (static_cast<size_t>(current + position) >= source.length())
             return '\0';
         return source[current + position];
     }
@@ -294,8 +296,8 @@ private:
     void lexicalError(const std::string &message)
     {
         std::string badLexeme = source.substr(start, current - start);
-        std::cerr << "Lexical Error at Line " << tokenLine << ", Col " << tokenCol
-                << ": " << message << " (Lexeme: '" << badLexeme << "')\n";
+        diagnostics.push_back({DiagnosticStage::LEXICAL, tokenLine, tokenCol,
+                               message + " (Lexeme: '" + badLexeme + "')"});
         tokens.push_back({TokenType::LEX_ERROR, badLexeme, tokenLine, tokenCol});
     }
 
@@ -540,6 +542,8 @@ public:
         tokens.push_back({TokenType::END_OF_FILE, "", line, col});
         return tokens;
     }
+
+    const std::vector<PhoenixDiagnostic> &getDiagnostics() const { return diagnostics; }
 };
 
 // 4. Driver Code

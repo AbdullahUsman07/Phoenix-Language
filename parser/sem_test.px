@@ -1,0 +1,11 @@
+Routine _main{} -> Nothing (
+    Let _a : Integer = 32~
+    Let _x : String = "Abdullah"~
+
+    Show{"Compiler Construction"}~
+    Show{_x}~
+)
+
+
+
+

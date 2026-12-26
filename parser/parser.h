@@ -9,6 +9,7 @@
 #include <utility>
 #include <stdexcept>
 #include "../scanner/scanner.cpp"
+#include "diagnostic.h"
 #include "ast.h"
 
 class PhoenixParser
@@ -21,6 +22,7 @@ private:
     size_t current = 0;
     int errorCount = 0;
     bool panicMode = false;
+    std::vector<PhoenixDiagnostic> diagnostics;
 
     // Token Navigation Helpers
     bool isAtEnd() const
@@ -160,24 +162,29 @@ private:
     }
 
     // Logs a syntax error without throwing (used for soft/in-place recovery)
-    void reportError(const std::string &message)
+    void reportErrorAt(const Token &token, const std::string &message)
     {
         if (panicMode)
             return;
         panicMode = true;
         errorCount++;
 
-        Token token = peek();
-        std::cerr << "[Syntax Error] Line " << token.line << ", Col " << token.col;
+        std::string messageWithContext;
         if (token.type == TokenType::END_OF_FILE)
         {
-            std::cerr << " at end of file";
+            messageWithContext = "at end of file: ";
         }
         else
         {
-            std::cerr << " at '" << token.lexeme << "'";
+            messageWithContext = "at '" + token.lexeme + "': ";
         }
-        std::cerr << ": " << message << "\n";
+        diagnostics.push_back({DiagnosticStage::SYNTAX, token.line, token.col,
+                               messageWithContext + message});
+    }
+
+    void reportError(const std::string &message)
+    {
+        reportErrorAt(peek(), message);
     }
 
     // Logs a syntax error and unwinds to the nearest recovery handler
@@ -354,12 +361,13 @@ public:
     PhoenixParser(const std::vector<Token> &tokenList) : tokens(tokenList) {}
 
     int getErrorCount() const { return errorCount; }
+    const std::vector<PhoenixDiagnostic> &getDiagnostics() const { return diagnostics; }
 
     // ==================================================================
     // (1) Program and Routine Parsing
 
     // Program = { RoutineDef } EOF;
-    std::unique_ptr<ProgramNode> parseProgram()
+    std::unique_ptr<ProgramNode> parseProgram(bool printSummary = true)
     {
         std::vector<std::unique_ptr<RoutineDeclNode>> routines;
 
@@ -408,14 +416,17 @@ public:
             }
         }
 
-        std::cout << "\n--- Parsing Finished ---\n";
-        if (errorCount == 0)
+        if (printSummary)
         {
-            std::cout << "Status: Success! 0 Syntax Errors Found.\n";
-        }
-        else
-        {
-            std::cout << "Status: Failed! " << errorCount << " Syntax Error(s) Detected.\n";
+            std::cout << "\n--- Parsing Finished ---\n";
+            if (errorCount == 0)
+            {
+                std::cout << "Status: Success! 0 Syntax Errors Found.\n";
+            }
+            else
+            {
+                std::cout << "Status: Failed! " << errorCount << " Syntax Error(s) Detected.\n";
+            }
         }
 
         return std::make_unique<ProgramNode>(std::move(routines));
@@ -1206,7 +1217,7 @@ public:
             }
             catch (const std::out_of_range &)
             {
-                reportError("Integer literal out of 64-bit range.");
+                reportErrorAt(tok, "Integer literal out of 64-bit range.");
                 panicMode = false;
             }
             return LiteralExpr::makeInt(val, tok.line, tok.col);
@@ -1222,7 +1233,7 @@ public:
             }
             catch (const std::out_of_range &)
             {
-                reportError("Float literal out of range.");
+                reportErrorAt(tok, "Float literal out of range.");
                 panicMode = false;
             }
             return LiteralExpr::makeFloat(val, tok.line, tok.col);
@@ -1299,13 +1310,33 @@ public:
             if (match(TokenType::INT_LITERAL))
             {
                 Token numTok = previous();
-                auto lit = LiteralExpr::makeInt(std::stoll(numTok.lexeme), numTok.line, numTok.col);
+                long long value = 0;
+                try
+                {
+                    value = std::stoll(numTok.lexeme);
+                }
+                catch (const std::out_of_range &)
+                {
+                    reportErrorAt(numTok, "Integer literal out of 64-bit range.");
+                    panicMode = false;
+                }
+                auto lit = LiteralExpr::makeInt(value, numTok.line, numTok.col);
                 return std::make_unique<UnaryExpr>(UnaryOp::NEGATE, std::move(lit), minusTok.line, minusTok.col);
             }
             if (match(TokenType::FLOAT_LITERAL))
             {
                 Token numTok = previous();
-                auto lit = LiteralExpr::makeFloat(std::stod(numTok.lexeme), numTok.line, numTok.col);
+                double value = 0.0;
+                try
+                {
+                    value = std::stod(numTok.lexeme);
+                }
+                catch (const std::out_of_range &)
+                {
+                    reportErrorAt(numTok, "Float literal out of range.");
+                    panicMode = false;
+                }
+                auto lit = LiteralExpr::makeFloat(value, numTok.line, numTok.col);
                 return std::make_unique<UnaryExpr>(UnaryOp::NEGATE, std::move(lit), minusTok.line, minusTok.col);
             }
             errorAtCurrent("Expected integer or float literal after '-' in 'When' clause.");
@@ -1315,12 +1346,32 @@ public:
         if (match(TokenType::INT_LITERAL))
         {
             Token tok = previous();
-            return LiteralExpr::makeInt(std::stoll(tok.lexeme), tok.line, tok.col);
+            long long value = 0;
+            try
+            {
+                value = std::stoll(tok.lexeme);
+            }
+            catch (const std::out_of_range &)
+            {
+                reportErrorAt(tok, "Integer literal out of 64-bit range.");
+                panicMode = false;
+            }
+            return LiteralExpr::makeInt(value, tok.line, tok.col);
         }
         if (match(TokenType::FLOAT_LITERAL))
         {
             Token tok = previous();
-            return LiteralExpr::makeFloat(std::stod(tok.lexeme), tok.line, tok.col);
+            double value = 0.0;
+            try
+            {
+                value = std::stod(tok.lexeme);
+            }
+            catch (const std::out_of_range &)
+            {
+                reportErrorAt(tok, "Float literal out of range.");
+                panicMode = false;
+            }
+            return LiteralExpr::makeFloat(value, tok.line, tok.col);
         }
         if (match(TokenType::STRING_LITERAL))
         {

@@ -1,0 +1,5 @@
+/build
+*.exe
+output.cpp
+vscode-phoenix/node_modules/
+vscode-phoenix/out/
