@@ -1,0 +1,62 @@
+{
+  "name": "phoenix-language-support",
+  "displayName": "Phoenix Language Support",
+  "description": "Syntax highlighting and check-mode diagnostics for Phoenix .px programs.",
+  "version": "0.1.0",
+  "publisher": "local-phoenix",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AbdullahUsman07/CS-411-Compiler-Construction.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onLanguage:phoenix"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "phoenix",
+        "aliases": [
+          "Phoenix",
+          "phoenix"
+        ],
+        "extensions": [
+          ".px"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "phoenix",
+        "scopeName": "source.phoenix",
+        "path": "./syntaxes/phoenix.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Phoenix",
+      "properties": {
+        "phoenix.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Phoenix compiler executable. Empty finds phoenix.exe in the workspace folder containing the .px file; set an absolute path when it is elsewhere."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.1",
+    "typescript": "^5.7.2"
+  }
+}

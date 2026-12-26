@@ -1,0 +1,83 @@
+{
+  "scopeName": "source.phoenix",
+  "patterns": [
+    {
+      "name": "comment.line.phoenix",
+      "match": "\\*=\\*.*$"
+    },
+    {
+      "name": "comment.block.phoenix",
+      "begin": "\\*_\\*",
+      "end": "\\*_\\*"
+    },
+    {
+      "name": "string.quoted.double.phoenix",
+      "begin": "\"",
+      "end": "\"",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.phoenix"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.phoenix"
+        }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.phoenix",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.language.boolean.phoenix",
+      "match": "\\b(?:True|False)\\b"
+    },
+    {
+      "name": "keyword.control.phoenix",
+      "match": "\\b(?:Check|CheckIf|Otherwise|Multicase|When|Default|WhileLoop|ForLoop|Halt|Skip|Return)\\b"
+    },
+    {
+      "name": "keyword.declaration.phoenix",
+      "match": "\\b(?:Routine|Let|Const)\\b"
+    },
+    {
+      "name": "keyword.operator.logical.phoenix",
+      "match": "\\b(?:AND|OR)\\b"
+    },
+    {
+      "name": "support.function.io.phoenix",
+      "match": "\\b(?:Show|Input)\\b"
+    },
+    {
+      "name": "storage.type.phoenix",
+      "match": "\\b(?:Integer|Float|Bool|String|Nothing|List)\\b"
+    },
+    {
+      "name": "variable.other.phoenix",
+      "match": "_[A-Za-z0-9_]+"
+    },
+    {
+      "name": "constant.numeric.float.phoenix",
+      "match": "\\b[0-9]+\\.[0-9]+\\b"
+    },
+    {
+      "name": "constant.numeric.integer.phoenix",
+      "match": "\\b[0-9]+\\b"
+    },
+    {
+      "name": "keyword.operator.phoenix",
+      "match": "->|==|!=|<=|>=|[+*/<>!=~-]"
+    },
+    {
+      "name": "punctuation.separator.phoenix",
+      "match": "[,:]"
+    },
+    {
+      "name": "punctuation.section.phoenix",
+      "match": "[(){}\\[\\]]"
+    }
+  ]
+}
